@@ -56,6 +56,7 @@
 #include "td/telegram/MessageQueryManager.h"
 #include "td/telegram/MessagesManager.h"
 #include "td/telegram/misc.h"
+#include "td/telegram/net/AuthDataShared.h"
 #include "td/telegram/net/ConnectionCreator.h"
 #include "td/telegram/net/MtprotoHeader.h"
 #include "td/telegram/net/NetQuery.h"
@@ -121,6 +122,8 @@
 #include "td/utils/misc.h"
 #include "td/utils/port/uname.h"
 #include "td/utils/Timer.h"
+
+#include <cstring>
 
 namespace td {
 
@@ -299,6 +302,30 @@ void Td::request(uint64 id, tl_object_ptr<td_api::Function> function) {
   }
 
   run_request(id, std::move(function));
+}
+
+void Td::get_main_session_snapshot(Promise<ClientManager::MainSessionSnapshot> promise) {
+  if (close_flag_ != 0) {
+    return promise.set_error(Status::Error(404, "Client is closed"));
+  }
+  if (state_ != State::Run || auth_manager_ == nullptr || option_manager_ == nullptr ||
+      !auth_manager_->is_authorized()) {
+    return promise.set_error(Status::Error(401, "Not authorized"));
+  }
+  auto main_dc = G()->net_query_dispatcher().get_main_dc_id();
+  if (!main_dc.is_exact()) {
+    return promise.set_error(Status::Error(401, "Not authorized"));
+  }
+  auto auth_key = AuthDataShared::get_auth_key_for_dc(main_dc);
+  if (auth_key.empty() || !auth_key.auth_flag() || auth_key.key().size() != 256) {
+    return promise.set_error(Status::Error(401, "Not authorized"));
+  }
+  ClientManager::MainSessionSnapshot snapshot;
+  snapshot.main_dc_id = main_dc.get_raw_id();
+  snapshot.is_test_dc = G()->is_test_dc();
+  snapshot.my_id = option_manager_->get_option_integer("my_id");
+  std::memcpy(snapshot.auth_key.data(), auth_key.key().data(), snapshot.auth_key.size());
+  promise.set_value(std::move(snapshot));
 }
 
 void Td::run_request(uint64 id, td_api::object_ptr<td_api::Function> function) {

@@ -24,6 +24,7 @@
 #include "td/utils/port/config.h"
 #include "td/utils/port/RwMutex.h"
 #include "td/utils/port/thread.h"
+#include "td/utils/Promise.h"
 #include "td/utils/Slice.h"
 #include "td/utils/SliceBuilder.h"
 #include "td/utils/StringBuilder.h"
@@ -31,6 +32,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -106,6 +108,10 @@ class ClientManager::Impl final {
           concurrent_scheduler_->create_actor_unsafe<Td>(0, "Td", receiver_.create_callback(client_id), options_);
     }
     requests_.push_back({client_id, request_id, std::move(request)});
+  }
+
+  int get_main_session_snapshot(ClientId client_id, ClientManager::MainSessionSnapshot &out) {
+    return -3;
   }
 
   Response receive(double timeout) {
@@ -260,6 +266,15 @@ class MultiTd final : public Actor {
     send_closure(td, &Td::request, request_id, std::move(request));
   }
 
+  void get_main_session_snapshot(ClientManager::ClientId client_id,
+                                 Promise<ClientManager::MainSessionSnapshot> promise) {
+    auto it = tds_.find(client_id);
+    if (it == tds_.end() || it->second.empty()) {
+      return promise.set_error(Status::Error(404, "Client is closed"));
+    }
+    send_closure(it->second, &Td::get_main_session_snapshot, std::move(promise));
+  }
+
   void close(int32 td_id) {
     size_t erased_count = tds_.erase(td_id);
     CHECK(erased_count > 0);
@@ -396,6 +411,31 @@ class MultiImpl {
     send_closure(multi_td_, &MultiTd::send, client_id, request_id, std::move(request));
   }
 
+  Result<ClientManager::MainSessionSnapshot> get_main_session_snapshot(ClientManager::ClientId client_id) {
+    struct WaitState {
+      std::mutex mutex;
+      std::condition_variable cv;
+      bool ready = false;
+      Result<ClientManager::MainSessionSnapshot> result;
+    };
+    auto state = std::make_shared<WaitState>();
+    auto promise = PromiseCreator::lambda([state](Result<ClientManager::MainSessionSnapshot> r_snapshot) {
+      {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->result = std::move(r_snapshot);
+        state->ready = true;
+      }
+      state->cv.notify_one();
+    });
+    {
+      auto guard = concurrent_scheduler_->get_send_guard();
+      send_closure(multi_td_, &MultiTd::get_main_session_snapshot, client_id, std::move(promise));
+    }
+    std::unique_lock<std::mutex> lock(state->mutex);
+    state->cv.wait(lock, [&] { return state->ready; });
+    return std::move(state->result);
+  }
+
   void close(ClientManager::ClientId client_id) {
     LOG(INFO) << "Close client";
     auto guard = concurrent_scheduler_->get_send_guard();
@@ -516,6 +556,27 @@ class ClientManager::Impl final {
       return;
     }
     it->second.impl->send(client_id, request_id, std::move(request));
+  }
+
+  int get_main_session_snapshot(ClientId client_id, ClientManager::MainSessionSnapshot &out) {
+    if (ExitGuard::is_exited() || !MultiImpl::is_valid_client_id(client_id)) {
+      return -1;
+    }
+    std::shared_ptr<MultiImpl> impl;
+    {
+      auto lock = impls_mutex_.lock_read();
+      auto it = impls_.find(client_id);
+      if (it == impls_.end() || it->second.is_closed || it->second.impl == nullptr) {
+        return -1;
+      }
+      impl = it->second.impl;
+    }
+    auto r_snapshot = impl->get_main_session_snapshot(client_id);
+    if (r_snapshot.is_error()) {
+      return r_snapshot.error().code() == 401 ? -2 : -1;
+    }
+    out = r_snapshot.move_as_ok();
+    return 0;
   }
 
   Response receive(double timeout) {
@@ -673,6 +734,10 @@ ClientManager::ClientId ClientManager::create_client_id() {
 
 void ClientManager::send(ClientId client_id, RequestId request_id, td_api::object_ptr<td_api::Function> &&request) {
   impl_->send(client_id, request_id, std::move(request));
+}
+
+int ClientManager::get_main_session_snapshot(ClientId client_id, MainSessionSnapshot &out) {
+  return impl_->get_main_session_snapshot(client_id, out);
 }
 
 ClientManager::Response ClientManager::receive(double timeout) {

@@ -6,6 +6,7 @@
 //
 #pragma once
 
+#include "td/telegram/Client.h"
 #include "td/telegram/net/MtprotoHeader.h"
 #include "td/telegram/net/NetQuery.h"
 #include "td/telegram/net/NetQueryStats.h"
@@ -149,6 +150,8 @@ class Td final : public Actor {
   Td(unique_ptr<TdCallback> callback, Options options);
 
   void request(uint64 id, tl_object_ptr<td_api::Function> function);
+
+  void get_main_session_snapshot(Promise<ClientManager::MainSessionSnapshot> promise);
 
   void destroy();
 

@@ -51,6 +51,9 @@ Go 绑定从同一个 tdPatch 提交生成。构建和测试命令见下文的�
   不跨 client 生效，下次打开同一数据库仍先预设为 true。初始化后改选项不会动态重建统计 Manager。
 - 更新过滤是此 fork 的固定行为，不是通用 TDLib 的完整更新契约。未来下游消费这些更新时，
   必须同步调整原生过滤与行为测试；现有 Go 侧过滤保留，兼容尚未升级的原生库。
+- 通过 `td_get_main_session_snapshot` / `ClientManager::get_main_session_snapshot` 向宿主同步暴露
+  已授权客户端当前内存中的主会话快照（`main_dc_id`、`is_test_dc`、`my_id`、`auth_key`），不改
+  `td_api.tl`、不走日志与磁盘，避免客户端运行期间外部再次打开 `td.binlog` 引发 Windows 共享冲突。
 
 `test/patch_profile.cpp` 使用已确认的两个 Seam：`Td::send_update → TdCallback` 和
 `Td::request → TdCallback`。测试覆盖全部 22 类过滤、关键更新与请求响应保留、关闭通知，

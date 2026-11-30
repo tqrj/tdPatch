@@ -11,6 +11,8 @@
 
 #include "td/utils/Slice.h"
 
+#include <cstring>
+
 void *td_json_client_create() {
   return new td::ClientJson();
 }
@@ -49,4 +51,22 @@ const char *td_execute(const char *request) {
 
 void td_set_log_message_callback(int max_verbosity_level, td_log_message_callback_ptr callback) {
   td::ClientManager::set_log_message_callback(max_verbosity_level, callback);
+}
+
+int td_get_main_session_snapshot(int client_id, td_main_session_snapshot *out) {
+  if (out == nullptr) {
+    return -1;
+  }
+  std::memset(out, 0, sizeof(*out));
+  td::ClientManager::MainSessionSnapshot snapshot;
+  int code = td::ClientManager::get_manager_singleton()->get_main_session_snapshot(client_id, snapshot);
+  if (code != 0) {
+    return code;
+  }
+  out->main_dc_id = snapshot.main_dc_id;
+  out->is_test_dc = snapshot.is_test_dc ? 1 : 0;
+  out->my_id = snapshot.my_id;
+  std::memcpy(out->auth_key, snapshot.auth_key.data(), sizeof(out->auth_key));
+  std::memset(snapshot.auth_key.data(), 0, snapshot.auth_key.size());
+  return 0;
 }

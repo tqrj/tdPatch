@@ -1,10 +1,17 @@
 #include "td/actor/ConcurrentScheduler.h"
 #include "td/actor/actor.h"
+#include "td/db/BinlogKeyValue.h"
+#include "td/db/binlog/Binlog.h"
+#include "td/mtproto/AuthKey.h"
+#include "td/telegram/Client.h"
 #include "td/telegram/Td.h"
 #include "td/telegram/TdCallback.h"
+#include "td/telegram/logevent/LogEvent.h"
 #include "td/utils/port/path.h"
 #include "td/utils/port/thread_local.h"
+#include "td/utils/Time.h"
 #include "td/utils/tests.h"
+#include "td/utils/tl_helpers.h"
 
 namespace {
 class UpdateDeliveryProbe final : public td::Actor {
@@ -290,5 +297,115 @@ TEST(Patch, TGDirectorNetworkStatisticsResetOnReopen) {
   auto dir = td::mkdtemp(td::CSlice(), "tdpatch-stats-").move_as_ok();
   check_network_statistics(dir, true);  // Persist an explicit false, as an older client might have done.
   check_network_statistics(dir, false);  // The TGDirector preset wins over the persisted value on the next launch.
+  td::rmrf(dir).ensure();
+}
+
+TEST(Patch, TGDirectorMainSessionSnapshot) {
+  auto dir = td::mkdtemp(td::CSlice(), "tdpatch-session-").move_as_ok();
+  td::string raw_key(256, '\0');
+  for (size_t i = 0; i < raw_key.size(); i++) {
+    raw_key[i] = static_cast<char>((i * 13 + 7) & 0xff);
+  }
+  {
+    auto binlog = std::make_shared<td::Binlog>();
+    td::BinlogKeyValue<td::Binlog> pmc;
+    pmc.external_init_begin(static_cast<td::int32>(td::LogEvent::HandlerType::BinlogPmcMagic));
+    binlog
+        ->init(dir + TD_DIR_SLASH + "td.binlog",
+               [&](const td::BinlogEvent &event) {
+                 if (event.type_ == td::LogEvent::HandlerType::BinlogPmcMagic) {
+                   pmc.external_init_handle(event);
+                 }
+               })
+        .ensure();
+    pmc.external_init_finish(binlog);
+    pmc.set("auth", "ok");
+    pmc.set("main_dc_id", "2");
+    pmc.set("my_id", "42");
+    td::mtproto::AuthKey auth_key(123456789ULL, td::string(raw_key));
+    auth_key.set_auth_flag(true);
+    pmc.set("auth2", td::serialize(auth_key));
+    binlog->close().ensure();
+  }
+
+  {
+    td::ClientManager manager;
+    td::ClientManager::MainSessionSnapshot snapshot;
+    ASSERT_EQ(-1, manager.get_main_session_snapshot(0, snapshot));
+
+    auto unauth_id = manager.create_client_id();
+    ASSERT_EQ(-1, manager.get_main_session_snapshot(unauth_id, snapshot));
+    manager.send(unauth_id, 1, td::td_api::make_object<td::td_api::getAuthorizationState>());
+    bool got_unauth_state = false;
+    auto deadline = td::Timestamp::in(10.0);
+    while (!got_unauth_state && !deadline.is_in_past()) {
+      auto response = manager.receive(1.0);
+      if (response.client_id == unauth_id && response.request_id == 1) {
+        got_unauth_state = true;
+      }
+    }
+    ASSERT_TRUE(got_unauth_state);
+    ASSERT_EQ(-2, manager.get_main_session_snapshot(unauth_id, snapshot));
+    manager.send(unauth_id, 2, td::td_api::make_object<td::td_api::close>());
+
+    auto client_id = manager.create_client_id();
+    manager.send(client_id, 10,
+                 td::td_api::make_object<td::td_api::setNetworkType>(td::td_api::make_object<td::td_api::networkTypeNone>()));
+    auto parameters = td::td_api::make_object<td::td_api::setTdlibParameters>();
+    parameters->database_directory_ = dir;
+    parameters->files_directory_ = dir;
+    parameters->api_id_ = 12345;
+    parameters->api_hash_ = "0123456789abcdef0123456789abcdef";
+    parameters->device_model_ = "Offline test device";
+    parameters->system_version_ = "Test OS";
+    parameters->application_version_ = "7.4.4";
+    parameters->system_language_code_ = "en";
+    manager.send(client_id, 11, std::move(parameters));
+
+    bool ready = false;
+    bool unauth_closed = false;
+    deadline = td::Timestamp::in(10.0);
+    while ((!ready || !unauth_closed) && !deadline.is_in_past()) {
+      auto response = manager.receive(1.0);
+      if (response.object == nullptr) {
+        continue;
+      }
+      if (response.request_id == 0 && response.object->get_id() == td::td_api::updateAuthorizationState::ID) {
+        auto state_id = static_cast<td::td_api::updateAuthorizationState *>(response.object.get())
+                            ->authorization_state_->get_id();
+        if (response.client_id == client_id && state_id == td::td_api::authorizationStateReady::ID) {
+          ready = true;
+        } else if (response.client_id == unauth_id && state_id == td::td_api::authorizationStateClosed::ID) {
+          unauth_closed = true;
+        }
+      }
+    }
+    ASSERT_TRUE(ready);
+    ASSERT_TRUE(unauth_closed);
+
+    ASSERT_EQ(0, manager.get_main_session_snapshot(client_id, snapshot));
+    ASSERT_EQ(2, snapshot.main_dc_id);
+    ASSERT_TRUE(!snapshot.is_test_dc);
+    ASSERT_EQ(42, snapshot.my_id);
+    ASSERT_EQ(raw_key, td::Slice(snapshot.auth_key.data(), snapshot.auth_key.size()));
+
+    manager.send(client_id, 12, td::td_api::make_object<td::td_api::close>());
+    bool closed = false;
+    deadline = td::Timestamp::in(10.0);
+    while (!closed && !deadline.is_in_past()) {
+      auto response = manager.receive(1.0);
+      if (response.object == nullptr) {
+        continue;
+      }
+      if (response.client_id == client_id && response.request_id == 0 &&
+          response.object->get_id() == td::td_api::updateAuthorizationState::ID &&
+          static_cast<td::td_api::updateAuthorizationState *>(response.object.get())->authorization_state_->get_id() ==
+              td::td_api::authorizationStateClosed::ID) {
+        closed = true;
+      }
+    }
+    ASSERT_TRUE(closed);
+    ASSERT_EQ(-1, manager.get_main_session_snapshot(client_id, snapshot));
+  }
   td::rmrf(dir).ensure();
 }

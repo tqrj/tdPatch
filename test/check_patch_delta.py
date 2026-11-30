@@ -89,7 +89,157 @@ def main():
 -                        << ", count = " << sticker_sets->sets_.size() << " }";
 -      break;
 -    }""".splitlines()
-    expected["td/telegram/Td.cpp"] = profile_td_delta + expected["td/telegram/Td.cpp"]
+    session_td_delta = r"""+#include "td/telegram/net/AuthDataShared.h"
++#include <cstring>
++
++void Td::get_main_session_snapshot(Promise<ClientManager::MainSessionSnapshot> promise) {
++  if (close_flag_ != 0) {
++    return promise.set_error(Status::Error(404, "Client is closed"));
++  }
++  if (state_ != State::Run || auth_manager_ == nullptr || option_manager_ == nullptr ||
++      !auth_manager_->is_authorized()) {
++    return promise.set_error(Status::Error(401, "Not authorized"));
++  }
++  auto main_dc = G()->net_query_dispatcher().get_main_dc_id();
++  if (!main_dc.is_exact()) {
++    return promise.set_error(Status::Error(401, "Not authorized"));
++  }
++  auto auth_key = AuthDataShared::get_auth_key_for_dc(main_dc);
++  if (auth_key.empty() || !auth_key.auth_flag() || auth_key.key().size() != 256) {
++    return promise.set_error(Status::Error(401, "Not authorized"));
++  }
++  ClientManager::MainSessionSnapshot snapshot;
++  snapshot.main_dc_id = main_dc.get_raw_id();
++  snapshot.is_test_dc = G()->is_test_dc();
++  snapshot.my_id = option_manager_->get_option_integer("my_id");
++  std::memcpy(snapshot.auth_key.data(), auth_key.key().data(), snapshot.auth_key.size());
++  promise.set_value(std::move(snapshot));
++}
++""".splitlines()
+    expected["td/telegram/Td.cpp"] = session_td_delta + profile_td_delta + expected["td/telegram/Td.cpp"]
+    expected["td/telegram/Td.h"] = r"""+#include "td/telegram/Client.h"
++  void get_main_session_snapshot(Promise<ClientManager::MainSessionSnapshot> promise);
++""".splitlines()
+    expected["td/telegram/Client.h"] = r"""+#include <array>
++  /**
++   * In-memory snapshot of a client's active main authorized session.
++   */
++  struct MainSessionSnapshot {
++    std::int32_t main_dc_id = 0;
++    bool is_test_dc = false;
++    std::int64_t my_id = 0;
++    std::array<std::uint8_t, 256> auth_key{};
++  };
++
++  /**
++   * Synchronously reads an in-memory snapshot of the client's active main authorized session without touching td.binlog.
++   * Returns 0 on success, -1 if client_id is invalid/inactive/closed, -2 if not authorized, -3 if unsupported.
++   */
++  int get_main_session_snapshot(ClientId client_id, MainSessionSnapshot &out);
++""".splitlines()
+    expected["td/telegram/Client.cpp"] = r"""+#include "td/utils/Promise.h"
++#include <condition_variable>
++  int get_main_session_snapshot(ClientId client_id, ClientManager::MainSessionSnapshot &out) {
++    return -3;
++  }
++
++  void get_main_session_snapshot(ClientManager::ClientId client_id,
++                                 Promise<ClientManager::MainSessionSnapshot> promise) {
++    auto it = tds_.find(client_id);
++    if (it == tds_.end() || it->second.empty()) {
++      return promise.set_error(Status::Error(404, "Client is closed"));
++    }
++    send_closure(it->second, &Td::get_main_session_snapshot, std::move(promise));
++  }
++
++  Result<ClientManager::MainSessionSnapshot> get_main_session_snapshot(ClientManager::ClientId client_id) {
++    struct WaitState {
++      std::mutex mutex;
++      std::condition_variable cv;
++      bool ready = false;
++      Result<ClientManager::MainSessionSnapshot> result;
++    };
++    auto state = std::make_shared<WaitState>();
++    auto promise = PromiseCreator::lambda([state](Result<ClientManager::MainSessionSnapshot> r_snapshot) {
++      {
++        std::lock_guard<std::mutex> lock(state->mutex);
++        state->result = std::move(r_snapshot);
++        state->ready = true;
++      }
++      state->cv.notify_one();
++    });
++    {
++      auto guard = concurrent_scheduler_->get_send_guard();
++      send_closure(multi_td_, &MultiTd::get_main_session_snapshot, client_id, std::move(promise));
++    }
++    std::unique_lock<std::mutex> lock(state->mutex);
++    state->cv.wait(lock, [&] { return state->ready; });
++    return std::move(state->result);
++  }
++
++  int get_main_session_snapshot(ClientId client_id, ClientManager::MainSessionSnapshot &out) {
++    if (ExitGuard::is_exited() || !MultiImpl::is_valid_client_id(client_id)) {
++      return -1;
++    }
++    std::shared_ptr<MultiImpl> impl;
++    {
++      auto lock = impls_mutex_.lock_read();
++      auto it = impls_.find(client_id);
++      if (it == impls_.end() || it->second.is_closed || it->second.impl == nullptr) {
++        return -1;
++      }
++      impl = it->second.impl;
++    }
++    auto r_snapshot = impl->get_main_session_snapshot(client_id);
++    if (r_snapshot.is_error()) {
++      return r_snapshot.error().code() == 401 ? -2 : -1;
++    }
++    out = r_snapshot.move_as_ok();
++    return 0;
++  }
++
++int ClientManager::get_main_session_snapshot(ClientId client_id, MainSessionSnapshot &out) {
++  return impl_->get_main_session_snapshot(client_id, out);
++}
++""".splitlines()
+    expected["td/telegram/td_json_client.h"] = r"""+#include <stdint.h>
++
++/**
++ * In-memory snapshot of a client's active main authorized session.
++ */
++typedef struct td_main_session_snapshot {
++  int32_t main_dc_id;
++  int32_t is_test_dc;
++  int64_t my_id;
++  uint8_t auth_key[256];
++} td_main_session_snapshot;
++
++/**
++ * Synchronously reads an in-memory snapshot of the client's active main authorized session without touching td.binlog.
++ * Returns 0 on success, -1 if client_id/out is invalid or client is inactive/closed, -2 if not authorized, -3 if unsupported.
++ */
++TDJSON_EXPORT int td_get_main_session_snapshot(int client_id, td_main_session_snapshot *out);
++""".splitlines()
+    expected["td/telegram/td_json_client.cpp"] = r"""+#include <cstring>
++
++
++int td_get_main_session_snapshot(int client_id, td_main_session_snapshot *out) {
++  if (out == nullptr) {
++    return -1;
++  }
++  std::memset(out, 0, sizeof(*out));
++  td::ClientManager::MainSessionSnapshot snapshot;
++  int code = td::ClientManager::get_manager_singleton()->get_main_session_snapshot(client_id, snapshot);
++  if (code != 0) {
++    return code;
++  }
++  out->main_dc_id = snapshot.main_dc_id;
++  out->is_test_dc = snapshot.is_test_dc ? 1 : 0;
++  out->my_id = snapshot.my_id;
++  std::memcpy(out->auth_key, snapshot.auth_key.data(), sizeof(out->auth_key));
++  std::memset(snapshot.auth_key.data(), 0, snapshot.auth_key.size());
++  return 0;
++}""".splitlines()
     actual = delta(UPSTREAM)
     failures = []
     for path in sorted(expected.keys() | actual.keys()):

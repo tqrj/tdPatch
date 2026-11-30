@@ -50,6 +50,8 @@
 
 #include "td/telegram/tdjson_export.h"
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -105,6 +107,22 @@ typedef void (*td_log_message_callback_ptr)(int verbosity_level, const char *mes
  *                     Pass nullptr to remove the callback.
  */
 TDJSON_EXPORT void td_set_log_message_callback(int max_verbosity_level, td_log_message_callback_ptr callback);
+
+/**
+ * In-memory snapshot of a client's active main authorized session.
+ */
+typedef struct td_main_session_snapshot {
+  int32_t main_dc_id;
+  int32_t is_test_dc;
+  int64_t my_id;
+  uint8_t auth_key[256];
+} td_main_session_snapshot;
+
+/**
+ * Synchronously reads an in-memory snapshot of the client's active main authorized session without touching td.binlog.
+ * Returns 0 on success, -1 if client_id/out is invalid or client is inactive/closed, -2 if not authorized, -3 if unsupported.
+ */
+TDJSON_EXPORT int td_get_main_session_snapshot(int client_id, td_main_session_snapshot *out);
 
 /**
  * \file

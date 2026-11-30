@@ -11,6 +11,7 @@
 #include "td/telegram/td_api.h"
 #include "td/telegram/td_api.hpp"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 
@@ -105,6 +106,22 @@ class ClientManager final {
      */
     td_api::object_ptr<td_api::Object> object;
   };
+
+  /**
+   * In-memory snapshot of a client's active main authorized session.
+   */
+  struct MainSessionSnapshot {
+    std::int32_t main_dc_id = 0;
+    bool is_test_dc = false;
+    std::int64_t my_id = 0;
+    std::array<std::uint8_t, 256> auth_key{};
+  };
+
+  /**
+   * Synchronously reads an in-memory snapshot of the client's active main authorized session without touching td.binlog.
+   * Returns 0 on success, -1 if client_id is invalid/inactive/closed, -2 if not authorized, -3 if unsupported.
+   */
+  int get_main_session_snapshot(ClientId client_id, MainSessionSnapshot &out);
 
   /**
    * Receives incoming updates and responses to requests from TDLib. May be called from any thread, but must not be
