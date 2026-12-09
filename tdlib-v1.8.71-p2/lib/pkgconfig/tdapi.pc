@@ -1,0 +1,9 @@
+prefix=/Users/coca/Cproject/tdPatch/tdlib-v1.8.71-p2
+
+Name: tdapi
+Description: Telegram Library - API
+Version: 1.8.71
+
+CFlags: -I"${prefix}/include"
+Libs: -L"${prefix}/lib" -ltdapi
+Requires.private: tdutils

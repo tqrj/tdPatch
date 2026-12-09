@@ -1,0 +1,9 @@
+prefix=/Users/coca/Cproject/tdPatch/tdlib-v1.8.71-p2
+
+Name: tdactor
+Description: Telegram Library - Actor
+Version: 1.8.71
+
+CFlags: -I"${prefix}/include"
+Libs: -L"${prefix}/lib" -ltdactor
+Requires.private: tdutils

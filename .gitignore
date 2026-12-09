@@ -3,6 +3,10 @@
 **/.DS_Store
 **/auto/
 docs/
+!/docs/
+/docs/*
+!/docs/agents/
+!/docs/adr/
 /tdlib/
 vcpkg/
 .clang-tidy

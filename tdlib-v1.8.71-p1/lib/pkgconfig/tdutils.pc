@@ -1,0 +1,9 @@
+prefix=/Volumes/DevSSD/Development/Projects/Cproject/tdPatch-macos15-build.HtamSv/install
+
+Name: tdutils
+Description: Telegram Library - Utils
+Version: 1.8.71
+
+CFlags: -I"${prefix}/include"
+Libs: -L"${prefix}/lib" -ltdutils
+Libs.private: -L"/opt/homebrew/opt/openssl@3/lib" -lcrypto -L"/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/lib" -lz

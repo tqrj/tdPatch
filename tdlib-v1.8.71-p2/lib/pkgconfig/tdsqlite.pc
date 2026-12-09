@@ -1,0 +1,9 @@
+prefix=/Users/coca/Cproject/tdPatch/tdlib-v1.8.71-p2
+
+Name: tdsqlite
+Description: Telegram Library - SQLite
+Version: 1.8.71
+
+CFlags: -I"${prefix}/include"
+Libs: -L"${prefix}/lib" -ltdsqlite
+Libs.private: -L"/opt/homebrew/opt/openssl@3/lib" -lcrypto -L"/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/lib" -lz
