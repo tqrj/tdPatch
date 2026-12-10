@@ -455,6 +455,9 @@ def main():
 +                                                                                   LoginPlatform login_platform) {
 +  switch (login_platform) {
 +    case LoginPlatform::Android:
++      if (token.empty()) {
++        return Status::Error(400, "Token must be non-empty");
++      }
 +      if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet) {
 +        safety_net_token = token;
 +      } else if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity) {
@@ -464,6 +467,9 @@ def main():
 +      }
 +      break;
 +    case LoginPlatform::Ios:
++      if (token.empty()) {
++        return Status::Error(400, "Token must be non-empty");
++      }
 +      if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseIos) {
 +        ios_push_secret = token;
 +      } else {
@@ -917,6 +923,167 @@ def main():
 +void td_cancel_main_session_snapshot(int64_t request_id) {
 +  td::ClientManager::get_manager_singleton()->cancel_main_session_snapshot(request_id);
 +}""".splitlines()
+    # NetQueryDispatcher 在保留原有强制 PFS 补丁的基础上，按运行时每 client LoginPlatform 启用 NetQueryVerifier 并严格隔离平台前缀。
+    old_dispatcher = expected["td/telegram/net/NetQueryDispatcher.cpp"]
+    dispatcher_before_pfs = r"""+static bool is_verification_enabled(LoginPlatform login_platform) {
++  switch (login_platform) {
++    case LoginPlatform::Android:
++    case LoginPlatform::Ios:
++      return true;
++    case LoginPlatform::Native:
++    default:
++#if TD_ANDROID || TD_DARWIN_IOS || TD_DARWIN_VISION_OS || TD_DARWIN_WATCH_OS || TD_TEST_VERIFICATION
++      return true;
++#else
++      return false;
++#endif
++  }
++}
++
+-#if TD_ANDROID || TD_DARWIN_IOS || TD_DARWIN_VISION_OS || TD_DARWIN_WATCH_OS || TD_TEST_VERIFICATION
+-      Slice captcha_prefix = "RECAPTCHA_CHECK_";
+-      if (begins_with(net_query->error().message(), captcha_prefix)) {
+-        net_query->debug("sent to NetQueryVerifier");
+-        std::lock_guard<std::mutex> guard(mutex_);
+-        if (check_stop_flag(net_query)) {
+-          return;
+-        }
+-        auto parameters = net_query->error().message().substr(captcha_prefix.size());
+-        string action;
+-        string recaptcha_key_id;
+-        for (std::size_t i = 0; i + 1 < parameters.size(); i++) {
+-          if (parameters[i] == '_' && parameters[i + 1] == '_') {
+-            action = parameters.substr(0, i).str();
+-            recaptcha_key_id = parameters.substr(i + 2).str();
++      auto login_platform = G()->get_login_platform();
++      if (is_verification_enabled(login_platform)) {
++        Slice captcha_prefix = "RECAPTCHA_CHECK_";
++        if (begins_with(net_query->error().message(), captcha_prefix)) {
++          net_query->debug("sent to NetQueryVerifier");
++          std::lock_guard<std::mutex> guard(mutex_);
++          if (check_stop_flag(net_query)) {
++            return;
++          }
++          auto parameters = net_query->error().message().substr(captcha_prefix.size());
++          string action;
++          string recaptcha_key_id;
++          for (std::size_t i = 0; i + 1 < parameters.size(); i++) {
++            if (parameters[i] == '_' && parameters[i + 1] == '_') {
++              action = parameters.substr(0, i).str();
++              recaptcha_key_id = parameters.substr(i + 2).str();
++            }
++          return send_closure_later(verifier_, &NetQueryVerifier::check_recaptcha, std::move(net_query),
++                                    std::move(action), std::move(recaptcha_key_id));
+-        return send_closure_later(verifier_, &NetQueryVerifier::check_recaptcha, std::move(net_query),
+-                                  std::move(action), std::move(recaptcha_key_id));
+-      }
++        Slice prefix;
++        auto verification_type = NetQueryVerifier::VerificationType::PlayIntegrity;
++        switch (login_platform) {
++          case LoginPlatform::Android:
++            prefix = Slice("INTEGRITY_CHECK_CLASSIC_");
++            verification_type = NetQueryVerifier::VerificationType::PlayIntegrity;
++            break;
++          case LoginPlatform::Ios:
++            prefix = Slice("APNS_VERIFY_CHECK_");
++            verification_type = NetQueryVerifier::VerificationType::ApnsSecret;
++            break;
++          case LoginPlatform::Native:
++          default:
+-      Slice prefix("INTEGRITY_CHECK_CLASSIC_");
++            prefix = Slice("INTEGRITY_CHECK_CLASSIC_");
++            verification_type = NetQueryVerifier::VerificationType::PlayIntegrity;
+-      Slice prefix("APNS_VERIFY_CHECK_");
++            prefix = Slice("APNS_VERIFY_CHECK_");
++            verification_type = NetQueryVerifier::VerificationType::ApnsSecret;
+-      if (begins_with(net_query->error().message(), prefix)) {
+-        net_query->debug("sent to NetQueryVerifier");
+-        std::lock_guard<std::mutex> guard(mutex_);
+-        if (check_stop_flag(net_query)) {
+-          return;
++            break;
++        }
++        if (begins_with(net_query->error().message(), prefix)) {
++          net_query->debug("sent to NetQueryVerifier");
++          std::lock_guard<std::mutex> guard(mutex_);
++          if (check_stop_flag(net_query)) {
++            return;
++          }
++          string nonce = net_query->error().message().substr(prefix.size()).str();
++          return send_closure_later(verifier_, &NetQueryVerifier::verify, std::move(net_query), std::move(nonce),
++                                    verification_type);
+-        string nonce = net_query->error().message().substr(prefix.size()).str();
+-        return send_closure_later(verifier_, &NetQueryVerifier::verify, std::move(net_query), std::move(nonce));
+-#endif""".splitlines()
+    dispatcher_after_pfs = r"""-#if TD_ANDROID || TD_DARWIN_IOS || TD_DARWIN_VISION_OS || TD_DARWIN_WATCH_OS || TD_TEST_VERIFICATION
+-  verifier_ = create_actor<NetQueryVerifier>("NetQueryVerifier", create_reference());
+-#endif
++  if (is_verification_enabled(G()->get_login_platform())) {
++    verifier_ = create_actor<NetQueryVerifier>("NetQueryVerifier", create_reference());
++  }
++  std::lock_guard<std::mutex> guard(mutex_);
++  if (stop_flag_.load(std::memory_order_relaxed)) {
++    return promise.set_error(Global::request_aborted_error());
++  }""".splitlines()
+    expected["td/telegram/net/NetQueryDispatcher.cpp"] = dispatcher_before_pfs + old_dispatcher + dispatcher_after_pfs
+
+    expected["td/telegram/net/NetQueryVerifier.h"] = r"""+  enum class VerificationType : int32 { PlayIntegrity, ApnsSecret };
++
+-  void verify(NetQueryPtr query, string nonce);
++  void verify(NetQueryPtr query, string nonce, VerificationType verification_type);
+-    enum class Type : int32 { Verification, Recaptcha };
+-    Type type_ = Type::Verification;
++    enum class Type : int32 { PlayIntegrity, ApnsSecret, Recaptcha };
++    Type type_ = Type::PlayIntegrity;""".splitlines()
+
+    expected["td/telegram/net/NetQueryVerifier.cpp"] = r"""-void NetQueryVerifier::verify(NetQueryPtr query, string nonce) {
++void NetQueryVerifier::verify(NetQueryPtr query, string nonce, VerificationType verification_type) {
+-#if TD_ANDROID
+-    string cloud_project_number_str;
+-    std::tie(cloud_project_number_str, nonce) = split(nonce, '_');
+-    TRY_RESULT_ASSIGN(cloud_project_number, to_integer_safe<int64>(cloud_project_number_str));
+-    TRY_RESULT_ASSIGN(nonce, hex_decode(nonce));
+-    nonce = base64url_encode(nonce);
+-#endif
+-    return Status::OK();
++    switch (verification_type) {
++      case VerificationType::PlayIntegrity: {
++        string cloud_project_number_str;
++        std::tie(cloud_project_number_str, nonce) = split(nonce, '_');
++        TRY_RESULT_ASSIGN(cloud_project_number, to_integer_safe<int64>(cloud_project_number_str));
++        if (cloud_project_number <= 0 || nonce.empty()) {
++          return Status::Error(400, "Invalid Play Integrity verification parameters");
++        }
++        TRY_RESULT_ASSIGN(nonce, hex_decode(nonce));
++        nonce = base64url_encode(nonce);
++        return Status::OK();
++      }
++      case VerificationType::ApnsSecret:
++        if (nonce.empty()) {
++          return Status::Error(400, "Empty APNS verification nonce");
++        }
++        return Status::OK();
++      default:
++        return Status::Error(400, "Unknown verification type");
++    }
+-  verification_query.type_ = Query::Type::Verification;
++  verification_query.type_ =
++      verification_type == VerificationType::PlayIntegrity ? Query::Type::PlayIntegrity : Query::Type::ApnsSecret;
+-  if (!check_utf8(action) || !check_utf8(recaptcha_key_id)) {
++  if (action.empty() || recaptcha_key_id.empty() || !check_utf8(action) || !check_utf8(recaptcha_key_id)) {
+-  } else if (verification_query.type_ == Query::Type::Verification) {
+-#if TD_ANDROID
++  } else if (verification_query.type_ == Query::Type::PlayIntegrity) {
+-#else
++    auto storer = DefaultStorer<telegram_api::Function>(prefix);
++    string prefix_str(storer.size(), '\0');
++    auto real_size = storer.store(MutableSlice(prefix_str).ubegin());
++    CHECK(real_size == prefix_str.size());
++    query->add_verification_prefix(prefix_str);
++    query->resend();
++  } else if (verification_query.type_ == Query::Type::ApnsSecret) {
+-#endif""".splitlines()
+
     actual = delta(UPSTREAM)
     failures = []
     for path in sorted(expected.keys() | actual.keys()):

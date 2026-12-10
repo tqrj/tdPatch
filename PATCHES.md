@@ -68,6 +68,14 @@ Go 绑定从同一个 tdPatch 提交生成。构建和测试命令见下文的�
   - 保留 `td_get_main_session_snapshot` 既有符号，默认改为 30000ms 有界等待。
 - `test/patch_lifecycle.cpp` 纳入 `test-patches`，离线覆盖同进程多平台/身份/`utc_time_offset=0` 隔离与不可变性、首个 `MtprotoHeader` 校验、移动 Firebase 挑战不退化为 `Sms`、代理初始化失败不直连回退与重开 UTC 保护、以及有界快照端到端/超时/取消唤醒/晚到 256B 密钥清零。
 
+## 运行时移动 application verification 与 Android Integrity 闭环（Spec #1 / Ticket #6）
+
+- `NetQueryDispatcher` 与 `NetQueryVerifier` 解除 `#if TD_ANDROID` / `#if TD_DARWIN_IOS` 编译期硬门控，改为按每 client 不可变 `LoginPlatform` 运行时激活与分发（保持 `TD_TEST_VERIFICATION = 0` 且 `LoginPlatform::Native` 100% 维持原有编译期行为）：
+  - `LoginPlatform::Android`（Linux 与 macOS 宿主均可用）：激活 `NetQueryVerifier`，仅拦截 `403 INTEGRITY_CHECK_CLASSIC_<project>_<hex>` 与 `403 RECAPTCHA_CHECK_...`（绝不拦截 `APNS_VERIFY_CHECK_`），对 `<project>` 校验正整数并对 `<hex>` 执行 `hex_decode` + 无填充 `base64url_encode` 发出 `updateApplicationVerificationRequired(verification_id, nonce, cloud_project_number)`；调用 `setApplicationVerificationToken(verification_id, token)` 时序列化 `invokeWithGooglePlayIntegrityPrefix(nonce, token)` 恢复挂起的原请求；空 token 返回 `Ok` 并以 `400 VERIFICATION_FAILED` 终止原请求；未知或重复 `verification_id` 返回 `400 Verification not found`；关闭期间由 `tear_down()` 以 `500 Request aborted` 清理挂起请求；`set_verification_token` 加锁保护 `stop_flag_` / `verifier_` 并发关闭。
+  - `LoginPlatform::Ios`（Linux 与 macOS 宿主均可用）：激活 `NetQueryVerifier`，仅拦截 `403 APNS_VERIFY_CHECK_<nonce>` 与 `403 RECAPTCHA_CHECK_...`（绝不拦截 `INTEGRITY_CHECK_CLASSIC_`），以 `invokeWithApnsSecretPrefix` 恢复挂起请求。
+  - `SendCodeHelper::request_firebase_sms` 对 `Android` / `Ios` 额外防御空 `token`（返回 `400 Token must be non-empty`），保留 Play Integrity 与 SafetyNet 独立分支绝不混用。
+- `test/patch_android_integrity.cpp` 纳入 `test-patches`，离线验证 Android Firebase SMS 冻结向量、application Integrity 挂起/恢复与精确 `invokeWithGooglePlayIntegrityPrefix` 编码、空 token / 未知 ID / 畸形 403 / 关闭中断，以及同进程 `Android` / `Ios` / `Native` 平台隔离。
+
 `test/patch_profile.cpp` 使用已确认的两个 Seam：`Td::send_update → TdCallback` 和
 `Td::request → TdCallback`。测试覆盖全部 22 类过滤、关键更新与请求响应保留、关闭通知，
 以及统计请求在初始化前排队、初始化后调用、显式覆盖和持久化 false 后重新打开的行为。

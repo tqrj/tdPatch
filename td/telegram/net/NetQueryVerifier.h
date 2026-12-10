@@ -20,10 +20,12 @@ namespace td {
 
 class NetQueryVerifier final : public Actor {
  public:
+  enum class VerificationType : int32 { PlayIntegrity, ApnsSecret };
+
   explicit NetQueryVerifier(ActorShared<> parent) : parent_(std::move(parent)) {
   }
 
-  void verify(NetQueryPtr query, string nonce);
+  void verify(NetQueryPtr query, string nonce, VerificationType verification_type);
 
   void check_recaptcha(NetQueryPtr query, string action, string recaptcha_key_id);
 
@@ -35,8 +37,8 @@ class NetQueryVerifier final : public Actor {
   ActorShared<> parent_;
 
   struct Query {
-    enum class Type : int32 { Verification, Recaptcha };
-    Type type_ = Type::Verification;
+    enum class Type : int32 { PlayIntegrity, ApnsSecret, Recaptcha };
+    Type type_ = Type::PlayIntegrity;
     string nonce_or_action_;
     string recaptcha_key_id_;
   };

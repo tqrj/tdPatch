@@ -25,7 +25,7 @@
 
 namespace td {
 
-void NetQueryVerifier::verify(NetQueryPtr query, string nonce) {
+void NetQueryVerifier::verify(NetQueryPtr query, string nonce, VerificationType verification_type) {
   CHECK(query->is_ready());
   CHECK(query->is_error());
 
@@ -34,14 +34,26 @@ void NetQueryVerifier::verify(NetQueryPtr query, string nonce) {
     if (!check_utf8(nonce)) {
       return Status::Error(400, "Invalid encoding");
     }
-#if TD_ANDROID
-    string cloud_project_number_str;
-    std::tie(cloud_project_number_str, nonce) = split(nonce, '_');
-    TRY_RESULT_ASSIGN(cloud_project_number, to_integer_safe<int64>(cloud_project_number_str));
-    TRY_RESULT_ASSIGN(nonce, hex_decode(nonce));
-    nonce = base64url_encode(nonce);
-#endif
-    return Status::OK();
+    switch (verification_type) {
+      case VerificationType::PlayIntegrity: {
+        string cloud_project_number_str;
+        std::tie(cloud_project_number_str, nonce) = split(nonce, '_');
+        TRY_RESULT_ASSIGN(cloud_project_number, to_integer_safe<int64>(cloud_project_number_str));
+        if (cloud_project_number <= 0 || nonce.empty()) {
+          return Status::Error(400, "Invalid Play Integrity verification parameters");
+        }
+        TRY_RESULT_ASSIGN(nonce, hex_decode(nonce));
+        nonce = base64url_encode(nonce);
+        return Status::OK();
+      }
+      case VerificationType::ApnsSecret:
+        if (nonce.empty()) {
+          return Status::Error(400, "Empty APNS verification nonce");
+        }
+        return Status::OK();
+      default:
+        return Status::Error(400, "Unknown verification type");
+    }
   }();
   if (status.is_error()) {
     LOG(ERROR) << "Receive " << status;
@@ -52,7 +64,8 @@ void NetQueryVerifier::verify(NetQueryPtr query, string nonce) {
 
   auto query_id = next_query_id_++;
   Query verification_query;
-  verification_query.type_ = Query::Type::Verification;
+  verification_query.type_ =
+      verification_type == VerificationType::PlayIntegrity ? Query::Type::PlayIntegrity : Query::Type::ApnsSecret;
   verification_query.nonce_or_action_ = nonce;
   queries_.emplace(query_id, std::make_pair(std::move(query), std::move(verification_query)));
 
@@ -65,7 +78,7 @@ void NetQueryVerifier::check_recaptcha(NetQueryPtr query, string action, string 
   CHECK(query->is_ready());
   CHECK(query->is_error());
 
-  if (!check_utf8(action) || !check_utf8(recaptcha_key_id)) {
+  if (action.empty() || recaptcha_key_id.empty() || !check_utf8(action) || !check_utf8(recaptcha_key_id)) {
     LOG(ERROR) << "Receive invalid reCAPTCHA parameters";
     query->set_error(Status::Error(400, "Invalid reCAPTCHA parameters"));
     G()->net_query_dispatcher().dispatch(std::move(query));
@@ -96,12 +109,16 @@ void NetQueryVerifier::set_verification_token(int64 query_id, string &&token, Pr
 
   if (token.empty()) {
     query->set_error(Status::Error(400, "VERIFICATION_FAILED"));
-  } else if (verification_query.type_ == Query::Type::Verification) {
-#if TD_ANDROID
+  } else if (verification_query.type_ == Query::Type::PlayIntegrity) {
     telegram_api::invokeWithGooglePlayIntegrityPrefix prefix(verification_query.nonce_or_action_, token);
-#else
+    auto storer = DefaultStorer<telegram_api::Function>(prefix);
+    string prefix_str(storer.size(), '\0');
+    auto real_size = storer.store(MutableSlice(prefix_str).ubegin());
+    CHECK(real_size == prefix_str.size());
+    query->add_verification_prefix(prefix_str);
+    query->resend();
+  } else if (verification_query.type_ == Query::Type::ApnsSecret) {
     telegram_api::invokeWithApnsSecretPrefix prefix(verification_query.nonce_or_action_, token);
-#endif
     auto storer = DefaultStorer<telegram_api::Function>(prefix);
     string prefix_str(storer.size(), '\0');
     auto real_size = storer.store(MutableSlice(prefix_str).ubegin());

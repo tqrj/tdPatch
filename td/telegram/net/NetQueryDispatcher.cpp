@@ -35,6 +35,21 @@ namespace td {
 
 #define TD_TEST_VERIFICATION 0
 
+static bool is_verification_enabled(LoginPlatform login_platform) {
+  switch (login_platform) {
+    case LoginPlatform::Android:
+    case LoginPlatform::Ios:
+      return true;
+    case LoginPlatform::Native:
+    default:
+#if TD_ANDROID || TD_DARWIN_IOS || TD_DARWIN_VISION_OS || TD_DARWIN_WATCH_OS || TD_TEST_VERIFICATION
+      return true;
+#else
+      return false;
+#endif
+  }
+}
+
 void NetQueryDispatcher::complete_net_query(NetQueryPtr net_query) {
   auto callback = net_query->move_callback();
   if (callback.empty()) {
@@ -109,42 +124,61 @@ void NetQueryDispatcher::dispatch(NetQueryPtr net_query) {
         return;
       }
       return send_closure_later(delayer_, &NetQueryDelayer::delay, std::move(net_query));
-#if TD_ANDROID || TD_DARWIN_IOS || TD_DARWIN_VISION_OS || TD_DARWIN_WATCH_OS || TD_TEST_VERIFICATION
     } else if (code == 403) {
-      Slice captcha_prefix = "RECAPTCHA_CHECK_";
-      if (begins_with(net_query->error().message(), captcha_prefix)) {
-        net_query->debug("sent to NetQueryVerifier");
-        std::lock_guard<std::mutex> guard(mutex_);
-        if (check_stop_flag(net_query)) {
-          return;
-        }
-        auto parameters = net_query->error().message().substr(captcha_prefix.size());
-        string action;
-        string recaptcha_key_id;
-        for (std::size_t i = 0; i + 1 < parameters.size(); i++) {
-          if (parameters[i] == '_' && parameters[i + 1] == '_') {
-            action = parameters.substr(0, i).str();
-            recaptcha_key_id = parameters.substr(i + 2).str();
+      auto login_platform = G()->get_login_platform();
+      if (is_verification_enabled(login_platform)) {
+        Slice captcha_prefix = "RECAPTCHA_CHECK_";
+        if (begins_with(net_query->error().message(), captcha_prefix)) {
+          net_query->debug("sent to NetQueryVerifier");
+          std::lock_guard<std::mutex> guard(mutex_);
+          if (check_stop_flag(net_query)) {
+            return;
           }
+          auto parameters = net_query->error().message().substr(captcha_prefix.size());
+          string action;
+          string recaptcha_key_id;
+          for (std::size_t i = 0; i + 1 < parameters.size(); i++) {
+            if (parameters[i] == '_' && parameters[i + 1] == '_') {
+              action = parameters.substr(0, i).str();
+              recaptcha_key_id = parameters.substr(i + 2).str();
+            }
+          }
+          return send_closure_later(verifier_, &NetQueryVerifier::check_recaptcha, std::move(net_query),
+                                    std::move(action), std::move(recaptcha_key_id));
         }
-        return send_closure_later(verifier_, &NetQueryVerifier::check_recaptcha, std::move(net_query),
-                                  std::move(action), std::move(recaptcha_key_id));
-      }
+        Slice prefix;
+        auto verification_type = NetQueryVerifier::VerificationType::PlayIntegrity;
+        switch (login_platform) {
+          case LoginPlatform::Android:
+            prefix = Slice("INTEGRITY_CHECK_CLASSIC_");
+            verification_type = NetQueryVerifier::VerificationType::PlayIntegrity;
+            break;
+          case LoginPlatform::Ios:
+            prefix = Slice("APNS_VERIFY_CHECK_");
+            verification_type = NetQueryVerifier::VerificationType::ApnsSecret;
+            break;
+          case LoginPlatform::Native:
+          default:
 #if TD_ANDROID
-      Slice prefix("INTEGRITY_CHECK_CLASSIC_");
+            prefix = Slice("INTEGRITY_CHECK_CLASSIC_");
+            verification_type = NetQueryVerifier::VerificationType::PlayIntegrity;
 #else
-      Slice prefix("APNS_VERIFY_CHECK_");
+            prefix = Slice("APNS_VERIFY_CHECK_");
+            verification_type = NetQueryVerifier::VerificationType::ApnsSecret;
 #endif
-      if (begins_with(net_query->error().message(), prefix)) {
-        net_query->debug("sent to NetQueryVerifier");
-        std::lock_guard<std::mutex> guard(mutex_);
-        if (check_stop_flag(net_query)) {
-          return;
+            break;
         }
-        string nonce = net_query->error().message().substr(prefix.size()).str();
-        return send_closure_later(verifier_, &NetQueryVerifier::verify, std::move(net_query), std::move(nonce));
+        if (begins_with(net_query->error().message(), prefix)) {
+          net_query->debug("sent to NetQueryVerifier");
+          std::lock_guard<std::mutex> guard(mutex_);
+          if (check_stop_flag(net_query)) {
+            return;
+          }
+          string nonce = net_query->error().message().substr(prefix.size()).str();
+          return send_closure_later(verifier_, &NetQueryVerifier::verify, std::move(net_query), std::move(nonce),
+                                    verification_type);
+        }
       }
-#endif
     }
   }
 
@@ -375,9 +409,9 @@ NetQueryDispatcher::NetQueryDispatcher(const std::function<ActorShared<>()> &cre
     main_dc_id_ = to_integer<int32>(s_main_dc_id);
   }
   delayer_ = create_actor<NetQueryDelayer>("NetQueryDelayer", create_reference());
-#if TD_ANDROID || TD_DARWIN_IOS || TD_DARWIN_VISION_OS || TD_DARWIN_WATCH_OS || TD_TEST_VERIFICATION
-  verifier_ = create_actor<NetQueryVerifier>("NetQueryVerifier", create_reference());
-#endif
+  if (is_verification_enabled(G()->get_login_platform())) {
+    verifier_ = create_actor<NetQueryVerifier>("NetQueryVerifier", create_reference());
+  }
   dc_auth_manager_ = create_actor_on_scheduler<DcAuthManager>("DcAuthManager", G()->get_main_session_scheduler_id(),
                                                               create_reference());
   public_rsa_key_watchdog_ = create_actor<PublicRsaKeyWatchdog>("PublicRsaKeyWatchdog", create_reference());
@@ -456,6 +490,10 @@ void NetQueryDispatcher::check_authorization_is_ok() {
 }
 
 void NetQueryDispatcher::set_verification_token(int64 verification_id, string &&token, Promise<Unit> &&promise) {
+  std::lock_guard<std::mutex> guard(mutex_);
+  if (stop_flag_.load(std::memory_order_relaxed)) {
+    return promise.set_error(Global::request_aborted_error());
+  }
   if (verifier_.empty()) {
     return promise.set_error(400, "Application verification not allowed");
   }

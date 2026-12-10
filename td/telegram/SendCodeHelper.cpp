@@ -119,6 +119,9 @@ Result<telegram_api::auth_requestFirebaseSms> SendCodeHelper::request_firebase_s
   string ios_push_secret;
   switch (login_platform) {
     case LoginPlatform::Android:
+      if (token.empty()) {
+        return Status::Error(400, "Token must be non-empty");
+      }
       if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet) {
         safety_net_token = token;
       } else if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity) {
@@ -128,6 +131,9 @@ Result<telegram_api::auth_requestFirebaseSms> SendCodeHelper::request_firebase_s
       }
       break;
     case LoginPlatform::Ios:
+      if (token.empty()) {
+        return Status::Error(400, "Token must be non-empty");
+      }
       if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseIos) {
         ios_push_secret = token;
       } else {
