@@ -439,6 +439,9 @@ def main():
 -  telegram_api::auth_requestFirebaseSms request_firebase_sms(const string &token);
 +  Result<telegram_api::auth_requestFirebaseSms> request_firebase_sms(
 +      const string &token, LoginPlatform login_platform = LoginPlatform::Native);
++  string ios_device_token_;
++  void update_ios_device_token(const Settings &settings);
++
 -  static AuthenticationCodeInfo get_sent_authentication_code_info(
 -      tl_object_ptr<telegram_api::auth_SentCodeType> &&sent_code_type_ptr);
 +  static Result<AuthenticationCodeInfo> get_sent_authentication_code_info(
@@ -450,6 +453,17 @@ def main():
 -  sent_code_info_ = get_sent_authentication_code_info(std::move(sent_code->type_));
 +  sent_code_info_ = std::move(sent_code_info);
 +  return Status::OK();
++void SendCodeHelper::update_ios_device_token(const Settings &settings) {
++  ios_device_token_.clear();
++  if (settings != nullptr && settings->firebase_authentication_settings_ != nullptr &&
++      settings->firebase_authentication_settings_->get_id() == td_api::firebaseAuthenticationSettingsIos::ID) {
++    ios_device_token_ =
++        static_cast<const td_api::firebaseAuthenticationSettingsIos *>(settings->firebase_authentication_settings_.get())
++            ->device_token_;
++  }
++}
++
++  update_ios_device_token(settings);
 -telegram_api::auth_requestFirebaseSms SendCodeHelper::request_firebase_sms(const string &token) {
 +Result<telegram_api::auth_requestFirebaseSms> SendCodeHelper::request_firebase_sms(const string &token,
 +                                                                                   LoginPlatform login_platform) {
@@ -469,6 +483,9 @@ def main():
 +    case LoginPlatform::Ios:
 +      if (token.empty()) {
 +        return Status::Error(400, "Token must be non-empty");
++      }
++      if (!ios_device_token_.empty() && token == ios_device_token_) {
++        return Status::Error(400, "Device token must not be used as iOS push secret");
 +      }
 +      if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseIos) {
 +        ios_push_secret = token;
@@ -496,6 +513,9 @@ def main():
 +      }
 +      break;
 +  }
++  update_ios_device_token(settings);
++  update_ios_device_token(settings);
++  update_ios_device_token(settings);
 -SendCodeHelper::AuthenticationCodeInfo SendCodeHelper::get_sent_authentication_code_info(
 -    tl_object_ptr<telegram_api::auth_SentCodeType> &&sent_code_type_ptr) {
 +Result<SendCodeHelper::AuthenticationCodeInfo> SendCodeHelper::get_sent_authentication_code_info(

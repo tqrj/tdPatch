@@ -76,6 +76,11 @@ Go 绑定从同一个 tdPatch 提交生成。构建和测试命令见下文的�
   - `SendCodeHelper::request_firebase_sms` 对 `Android` / `Ios` 额外防御空 `token`（返回 `400 Token must be non-empty`），保留 Play Integrity 与 SafetyNet 独立分支绝不混用。
 - `test/patch_android_integrity.cpp` 纳入 `test-patches`，离线验证 Android Firebase SMS 冻结向量、application Integrity 挂起/恢复与精确 `invokeWithGooglePlayIntegrityPrefix` 编码、空 token / 未知 ID / 畸形 403 / 关闭中断，以及同进程 `Android` / `Ios` / `Native` 平台隔离。
 
+## iOS Firebase SMS 零替代防御与 APNS 验证离线覆盖（Spec #1 / Ticket #8）
+
+- `SendCodeHelper` 在内存记录 `firebaseAuthenticationSettingsIos.device_token`（不改变 `SendCodeHelper.hpp` binlog 格式），在 `LoginPlatform::Ios` 下调用 `request_firebase_sms(token)` 时显式拒绝 `token == device_token`（返回 `400 "Device token must not be used as iOS push secret"`），作为原生层零替代铁律防线。
+- `test/patch_ios_apns.cpp` 纳入 `test-patches`，在 Linux 与 macOS 上离线验证 iOS `firebaseAuthenticationSettingsIos`（`is_app_sandbox=false/true`）、`authenticationCodeTypeFirebaseIos`（保留 `receipt`/`push_timeout` 并自动补 `next_type=Sms`、错平台/缺 `receipt` 报错不退化）、`request_firebase_sms` 仅填充 `ios_push_secret` 并拒绝空串与 `device_token` 替代，以及 `403 APNS_VERIFY_CHECK_<nonce>` 挂起/恢复精确序列化 `invokeWithApnsSecretPrefix#0dae54f8`、空 token 中止（`400 VERIFICATION_FAILED`）、未知/重复 ID、畸形/非 UTF-8 nonce 与 `close()` 中止清理。
+
 `test/patch_profile.cpp` 使用已确认的两个 Seam：`Td::send_update → TdCallback` 和
 `Td::request → TdCallback`。测试覆盖全部 22 类过滤、关键更新与请求响应保留、关闭通知，
 以及统计请求在初始化前排队、初始化后调用、显式覆盖和持久化 false 后重新打开的行为。

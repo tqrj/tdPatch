@@ -104,10 +104,13 @@ class SendCodeHelper {
 
   string phone_number_;
   string phone_code_hash_;
+  string ios_device_token_;
 
   SendCodeHelper::AuthenticationCodeInfo sent_code_info_;
   SendCodeHelper::AuthenticationCodeInfo next_code_info_;
   double next_code_timestamp_ = 0.0;
+
+  void update_ios_device_token(const Settings &settings);
 
   static AuthenticationCodeInfo get_authentication_code_info(
       tl_object_ptr<telegram_api::auth_CodeType> &&code_type_ptr);

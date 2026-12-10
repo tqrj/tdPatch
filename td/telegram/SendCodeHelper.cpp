@@ -106,9 +106,20 @@ telegram_api::object_ptr<telegram_api::codeSettings> SendCodeHelper::get_input_c
                                                                std::move(logout_tokens), device_token, is_app_sandbox);
 }
 
+void SendCodeHelper::update_ios_device_token(const Settings &settings) {
+  ios_device_token_.clear();
+  if (settings != nullptr && settings->firebase_authentication_settings_ != nullptr &&
+      settings->firebase_authentication_settings_->get_id() == td_api::firebaseAuthenticationSettingsIos::ID) {
+    ios_device_token_ =
+        static_cast<const td_api::firebaseAuthenticationSettingsIos *>(settings->firebase_authentication_settings_.get())
+            ->device_token_;
+  }
+}
+
 telegram_api::auth_sendCode SendCodeHelper::send_code(string phone_number, const Settings &settings, int32 api_id,
                                                       const string &api_hash) {
   phone_number_ = std::move(phone_number);
+  update_ios_device_token(settings);
   return telegram_api::auth_sendCode(phone_number_, api_id, api_hash, get_input_code_settings(settings));
 }
 
@@ -133,6 +144,9 @@ Result<telegram_api::auth_requestFirebaseSms> SendCodeHelper::request_firebase_s
     case LoginPlatform::Ios:
       if (token.empty()) {
         return Status::Error(400, "Token must be non-empty");
+      }
+      if (!ios_device_token_.empty() && token == ios_device_token_) {
+        return Status::Error(400, "Device token must not be used as iOS push secret");
       }
       if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseIos) {
         ios_push_secret = token;
@@ -170,12 +184,14 @@ telegram_api::account_sendVerifyEmailCode SendCodeHelper::send_verify_email_code
 telegram_api::account_sendChangePhoneCode SendCodeHelper::send_change_phone_code(Slice phone_number,
                                                                                  const Settings &settings) {
   phone_number_ = phone_number.str();
+  update_ios_device_token(settings);
   return telegram_api::account_sendChangePhoneCode(phone_number_, get_input_code_settings(settings));
 }
 
 telegram_api::account_sendVerifyPhoneCode SendCodeHelper::send_verify_phone_code(Slice phone_number,
                                                                                  const Settings &settings) {
   phone_number_ = phone_number.str();
+  update_ios_device_token(settings);
   return telegram_api::account_sendVerifyPhoneCode(phone_number_, get_input_code_settings(settings));
 }
 
@@ -183,6 +199,7 @@ telegram_api::account_sendConfirmPhoneCode SendCodeHelper::send_confirm_phone_co
                                                                                    Slice phone_number,
                                                                                    const Settings &settings) {
   phone_number_ = phone_number.str();
+  update_ios_device_token(settings);
   return telegram_api::account_sendConfirmPhoneCode(hash, get_input_code_settings(settings));
 }
 
