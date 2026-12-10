@@ -8,5 +8,6 @@ docs/
 !/docs/agents/
 !/docs/adr/
 /tdlib/
+/tdlib-v*/
 vcpkg/
 .clang-tidy
