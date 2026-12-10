@@ -2,9 +2,9 @@
 
 ## TDLib 1.8.71 / layer 234
 
-完整同步上游 `1b9efe84d6e9a2e2f6eadeeea32b0726d2b8c25d`，包含 Bot 私聊邀请请求和受邀端服务消息。
-`test/check_patch_delta.py` 以这次上游提交为基线，逐行核对 14 个生产文件的本地补丁。
-限流分类、会话调度、更新过滤与投递、请求响应和网络统计仍由 `test-patches` 回归覆盖。
+完整同步上游官方 `v1.8.71` 封版提交 `b04fce43724cbbe58646f8a1966bb8fc9c3c2a6d`（较此前 `1b9efe84d` 补齐 71 个同版本关闭态、Actor 清理、数据库解析及握手性能优化修复），保留 Bot 私聊邀请请求和受邀端服务消息。
+`test/check_patch_delta.py` 以这次上游提交为基线，逐行核对 30 个生产文件的本地补丁。
+限流分类、会话调度、更新过滤与投递、请求响应、网络统计及多平台可控生命周期/移动应用验证仍由 `test-patches` 回归覆盖。
 `Layer234Header` 检查正常和匿名连接头，`ClientFingerprintAndCompression` 另通过真实 Td 初始化检查正常连接头。
 
 原生库的 `getOption("version")` 应返回 `1.8.71`，`getOption("commit_hash")` 应返回本次构建的 tdPatch 完整提交 SHA。

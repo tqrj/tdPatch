@@ -587,21 +587,15 @@ class NotificationSettingsManager::RingtoneListLogEvent {
   void store(StorerT &storer) const {
     td::store(hash_, storer);
     AudiosManager *audios_manager = storer.context()->td().get_actor_unsafe()->audios_manager_.get();
-    td::store(narrow_cast<int32>(ringtone_file_ids_.size()), storer);
-    for (auto ringtone_file_id : ringtone_file_ids_) {
-      audios_manager->store_audio(ringtone_file_id, storer);
-    }
+    td::store(ringtone_file_ids_, storer,
+              [&](FileId ringtone_file_id) { audios_manager->store_audio(ringtone_file_id, storer); });
   }
 
   template <class ParserT>
   void parse(ParserT &parser) {
     td::parse(hash_, parser);
     AudiosManager *audios_manager = parser.context()->td().get_actor_unsafe()->audios_manager_.get();
-    int32 size = parser.fetch_int();
-    ringtone_file_ids_.resize(size);
-    for (auto &ringtone_file_id : ringtone_file_ids_) {
-      ringtone_file_id = audios_manager->parse_audio(parser);
-    }
+    td::parse(ringtone_file_ids_, parser, [&] { return audios_manager->parse_audio(parser); });
   }
 };
 
@@ -1008,8 +1002,8 @@ void NotificationSettingsManager::save_reaction_notification_settings() const {
 
 void NotificationSettingsManager::schedule_scope_unmute(NotificationSettingsScope scope, int32 mute_until,
                                                         int32 unix_time) {
-  if (mute_until >= unix_time && mute_until < unix_time + 366 * 86400) {
-    scope_unmute_timeout_.set_timeout_in(static_cast<int64>(scope) + 1, mute_until - unix_time + 1);
+  if (mute_until != 0 && mute_until < unix_time + 366 * 86400) {
+    scope_unmute_timeout_.set_timeout_in(static_cast<int64>(scope) + 1, max(mute_until - unix_time + 1, 0));
   } else {
     scope_unmute_timeout_.cancel_timeout(static_cast<int64>(scope) + 1);
   }

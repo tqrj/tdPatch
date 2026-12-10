@@ -255,7 +255,7 @@ authorizationStateWaitOtherDeviceConfirmation link:string = AuthorizationState;
 
 //@description The user is unregistered and needs to accept the terms of service and enter their first name and last name to finish registration.
 //-Call registerUser to accept the terms of service and provide the data
-//@terms_of_service Telegram terms of service
+//@terms_of_service Telegram terms of service; may be null if there are no terms of service to accept
 authorizationStateWaitRegistration terms_of_service:termsOfService = AuthorizationState;
 
 //@description The user has been authorized, but needs to enter a 2-step verification password to start using the application.
@@ -1404,7 +1404,7 @@ starSubscriptionTypeChannel can_reuse:Bool invite_link:string = StarSubscription
 //@description Describes a subscription in a bot or a business account
 //@is_canceled_by_bot True, if the subscription was canceled by the bot and can't be extended
 //@title Subscription invoice title
-//@photo Subscription invoice photo
+//@photo Subscription invoice photo; may be null
 //@invoice_link The link to the subscription invoice
 starSubscriptionTypeBot is_canceled_by_bot:Bool title:string photo:photo invoice_link:string = StarSubscriptionType;
 
@@ -1884,7 +1884,7 @@ giftOnChainSaleTransactionFragment nft_address:string payload:bytes gram_amount:
 giftOnChainSaleTransactionFixedPrice sale_address:string messages:vector<tonWalletMessage> gasless_messages:vector<tonWalletMessage> = GiftOnChainSaleTransaction;
 
 //@description Contains result of gift upgrading
-//@gift The upgraded gift
+//@gift The upgraded gift; may be null for bots
 //@received_gift_id Unique identifier of the received gift for the current user
 //@is_saved True, if the gift is displayed on the user's or the channel's profile page
 //@can_be_transferred True, if the gift can be transferred to another owner
@@ -2745,7 +2745,7 @@ tonConnectManifestPending = TonConnectManifest;
 //@description The manifest is available
 //@url URL of the dApp
 //@name Name of the dApp
-//@icon App icon in PNG or ICO format
+//@icon App icon in PNG or ICO format; may be null if the dApp has no icon
 tonConnectManifestInfo url:string name:string icon:document = TonConnectManifest;
 
 //@description The manifest has failed to download
@@ -3045,7 +3045,7 @@ community id:int53 have_access:Bool name:string photo:chatPhotoInfo date:int32 s
 communityChat chat_id:int53 can_view_history:Bool is_hidden:Bool = CommunityChat;
 
 //@description Contains full information about a community
-//@photo Photo of the community
+//@photo Photo of the community; may be null
 //@chats Chats belonging to the community
 //@administrator_count Number of privileged users in the community; 0 if the current user isn't an administrator of the community
 //@banned_count Number of users banned from the community; 0 if the current user isn't an administrator of the community
@@ -5242,7 +5242,8 @@ linkPreviewTypeAlbum media:vector<LinkPreviewAlbumMedia> caption:string = LinkPr
 //@description The link is a link to an animation @animation The animation
 linkPreviewTypeAnimation animation:animation = LinkPreviewType;
 
-//@description The link is a link to an app in the App Store or on Google Play @photo Photo for the app
+//@description The link is a link to an app in the App Store or on Google Play
+//@photo Photo for the app; may be null
 linkPreviewTypeApp photo:photo = LinkPreviewType;
 
 //@description The link is a link to a website @photo Article's main photo; may be null
@@ -6030,7 +6031,7 @@ messageText text:formattedText link_preview:linkPreview link_preview_options:lin
 //@description A rich message; the message can have multiple media of the same type, all of which must be shown in the corresponding profile tab @message The rich message
 messageRichMessage message:richMessage = MessageContent;
 
-//@description An animation message (GIF-style).
+//@description An animation message (GIF-style)
 //@animation The animation description
 //@caption Animation caption
 //@show_caption_above_media True, if the caption must be shown above the animation; otherwise, the caption must be shown below the animation
@@ -7059,7 +7060,7 @@ inputMessageText text:formattedText link_preview_options:linkPreviewOptions clea
 //@description A rich message @message The rich message to send @clear_draft Pass true to delete the message draft in the chat
 inputMessageRichMessage message:inputRichMessage clear_draft:Bool = InputMessageContent;
 
-//@description An animation message (GIF-style).
+//@description An animation message (GIF-style)
 //@animation The animation to be sent
 //@caption Animation caption; pass null to use an empty caption; 0-getOption("message_caption_length_max") characters
 //@show_caption_above_media True, if the caption must be shown above the animation; otherwise, the caption must be shown below the animation; not supported in secret chats
@@ -9768,7 +9769,7 @@ messageFileTypeUnknown = MessageFileType;
 //@description A general message with hidden content @is_pinned True, if the message is a pinned message with the specified content
 pushMessageContentHidden is_pinned:Bool = PushMessageContent;
 
-//@description An animation message (GIF-style).
+//@description An animation message (GIF-style)
 //@animation Message content; may be null
 //@caption Animation caption
 //@is_pinned True, if the message is a pinned message with the specified content
@@ -11737,13 +11738,13 @@ updateMessageContainsUnreadPollVotes chat_id:int53 message_id:int53 contains_unr
 //@description A fact-check added to a message was changed
 //@chat_id Chat identifier
 //@message_id Message identifier
-//@fact_check The new fact-check
+//@fact_check The new fact-check; may be null if none
 updateMessageFactCheck chat_id:int53 message_id:int53 fact_check:factCheck = Update;
 
 //@description Information about the suggested post of a message was changed
 //@chat_id Chat identifier
 //@message_id Message identifier
-//@suggested_post_info The new information about the suggested post
+//@suggested_post_info The new information about the suggested post; may be null if the message is no longer a suggested post
 updateMessageSuggestedPostInfo chat_id:int53 message_id:int53 suggested_post_info:suggestedPostInfo = Update;
 
 //@description A message with a live location was viewed. When the update is received, the application is expected to update the live location
@@ -15167,7 +15168,7 @@ setChatAccentColor chat_id:int53 accent_color_id:int32 background_custom_emoji_i
 setChatProfileAccentColor chat_id:int53 profile_accent_color_id:int32 profile_background_custom_emoji_id:int64 = Ok;
 
 //@description Changes the message auto-delete or self-destruct (for secret chats) time in a chat. Requires can_change_info administrator right in basic groups, supergroups, and channels.
-//-Message auto-delete time can't be changed in a chat with the current user (Saved Messages) and the chat 777000 (Telegram).
+//-Message auto-delete time can't be changed in a chat with the current user (Saved Messages) and the chat 777000 (Telegram)
 //@chat_id Chat identifier
 //@message_auto_delete_time New time value, in seconds; unless the chat is secret, it must be from 0 up to 365 * 86400 and be divisible by 86400. If 0, then messages aren't deleted automatically
 setChatMessageAutoDeleteTime chat_id:int53 message_auto_delete_time:int32 = Ok;

@@ -2129,16 +2129,12 @@ static void store(const MessageContent *content, StorerT &storer) {
       END_STORE_FLAGS();
       store(m->caption, storer);
       if (has_alternative_videos) {
-        store(static_cast<int32>(m->alternative_file_ids.size()), storer);
-        for (auto file_id : m->alternative_file_ids) {
-          td->videos_manager_->store_video(file_id, storer);
-        }
+        store(m->alternative_file_ids, storer,
+              [&](FileId file_id) { td->videos_manager_->store_video(file_id, storer); });
       }
       if (has_hls_files) {
-        store(static_cast<int32>(m->hls_file_ids.size()), storer);
-        for (auto file_id : m->hls_file_ids) {
-          td->documents_manager_->store_document(file_id, storer);
-        }
+        store(m->hls_file_ids, storer,
+              [&](FileId file_id) { td->documents_manager_->store_document(file_id, storer); });
       }
       if (has_cover) {
         store(m->cover, storer);
@@ -2147,16 +2143,12 @@ static void store(const MessageContent *content, StorerT &storer) {
         store(m->start_timestamp, storer);
       }
       if (has_storyboard_files) {
-        store(static_cast<int32>(m->storyboard_file_ids.size()), storer);
-        for (auto file_id : m->storyboard_file_ids) {
-          td->documents_manager_->store_document(file_id, storer);
-        }
+        store(m->storyboard_file_ids, storer,
+              [&](FileId file_id) { td->documents_manager_->store_document(file_id, storer); });
       }
       if (has_storyboard_map_files) {
-        store(static_cast<int32>(m->storyboard_map_file_ids.size()), storer);
-        for (auto file_id : m->storyboard_map_file_ids) {
-          td->documents_manager_->store_document(file_id, storer);
-        }
+        store(m->storyboard_map_file_ids, storer,
+              [&](FileId file_id) { td->documents_manager_->store_document(file_id, storer); });
       }
       break;
     }
@@ -3531,61 +3523,33 @@ static void parse(unique_ptr<MessageContent> &content, ParserT &parser) {
       }
       parse_caption(m->caption, parser);
       if (has_alternative_videos) {
-        int32 video_count = 0;
-        parse(video_count, parser);
-        for (int32 i = 0; i < video_count; i++) {
-          auto file_id = td->videos_manager_->parse_video(parser);
-          if (!file_id.is_valid()) {
-            is_bad = true;
-          } else {
-            m->alternative_file_ids.push_back(file_id);
-          }
-        }
+        parse(m->alternative_file_ids, parser, [&] { return td->videos_manager_->parse_video(parser); });
       }
       if (has_hls_files) {
-        int32 file_count = 0;
-        parse(file_count, parser);
-        for (int32 i = 0; i < file_count; i++) {
-          auto file_id = td->documents_manager_->parse_document(parser);
-          if (!file_id.is_valid()) {
-            is_bad = true;
-          } else {
-            m->hls_file_ids.push_back(file_id);
-          }
-        }
+        parse(m->hls_file_ids, parser, [&] { return td->documents_manager_->parse_document(parser); });
       }
       if (has_cover) {
         parse(m->cover, parser);
+        if (m->cover.is_bad()) {
+          is_bad = true;
+        }
       }
       if (has_start_timestamp) {
         parse(m->start_timestamp, parser);
       }
       if (has_storyboard_files) {
-        int32 file_count = 0;
-        parse(file_count, parser);
-        for (int32 i = 0; i < file_count; i++) {
-          auto file_id = td->documents_manager_->parse_document(parser);
-          if (!file_id.is_valid()) {
-            is_bad = true;
-          } else {
-            m->storyboard_file_ids.push_back(file_id);
-          }
-        }
+        parse(m->storyboard_file_ids, parser, [&] { return td->documents_manager_->parse_document(parser); });
       }
       if (has_storyboard_map_files) {
-        int32 file_count = 0;
-        parse(file_count, parser);
-        for (int32 i = 0; i < file_count; i++) {
-          auto file_id = td->documents_manager_->parse_document(parser);
-          if (!file_id.is_valid()) {
-            is_bad = true;
-          } else {
-            m->storyboard_map_file_ids.push_back(file_id);
-          }
-        }
+        parse(m->storyboard_map_file_ids, parser, [&] { return td->documents_manager_->parse_document(parser); });
       }
 
-      if (!m->file_id.is_valid()) {
+      auto is_invalid_file_id = [](FileId file_id) {
+        return !file_id.is_valid();
+      };
+      if (!m->file_id.is_valid() || any_of(m->alternative_file_ids, is_invalid_file_id) ||
+          any_of(m->hls_file_ids, is_invalid_file_id) || any_of(m->storyboard_file_ids, is_invalid_file_id) ||
+          any_of(m->storyboard_map_file_ids, is_invalid_file_id)) {
         is_bad = true;
       }
       content = std::move(m);
@@ -12765,13 +12729,14 @@ td_api::object_ptr<td_api::MessageContent> get_message_content_object(
           return td_api::make_object<td_api::upgradedGiftOriginOnChainResale>(gram_amount);
         }
         if (m->from_offer) {
-          return td_api::make_object<td_api::upgradedGiftOriginOffer>(m->resale_price.get_gift_resale_price_object());
+          return td_api::make_object<td_api::upgradedGiftOriginOffer>(m->resale_price.get_gift_resale_price_object(td));
         }
         if (m->is_prepaid_upgrade) {
           return td_api::make_object<td_api::upgradedGiftOriginPrepaidUpgrade>();
         }
         if (!m->resale_price.is_empty()) {
-          return td_api::make_object<td_api::upgradedGiftOriginResale>(m->resale_price.get_gift_resale_price_object());
+          return td_api::make_object<td_api::upgradedGiftOriginResale>(
+              m->resale_price.get_gift_resale_price_object(td));
         }
         if (m->is_upgrade) {
           return td_api::make_object<td_api::upgradedGiftOriginUpgrade>(m->gift_message_id.get());
@@ -12902,7 +12867,12 @@ td_api::object_ptr<td_api::MessageContent> get_message_content_object(
     }
     case MessageContentType::SuggestBirthday: {
       const auto *m = static_cast<const MessageSuggestBirthday *>(content);
-      return td_api::make_object<td_api::messageSuggestBirthdate>(m->birthdate.get_birthdate_object());
+      auto birthdate = m->birthdate.get_birthdate_object();
+      if (birthdate == nullptr) {
+        LOG(ERROR) << "Have empty birthdate in " << message_id << " in " << dialog_id << " from " << source;
+        birthdate = td_api::make_object<td_api::birthdate>(1, 1, 0);
+      }
+      return td_api::make_object<td_api::messageSuggestBirthdate>(std::move(birthdate));
     }
     case MessageContentType::StarGiftPurchaseOffer: {
       const auto *m = static_cast<const MessageStarGiftPurchaseOffer *>(content);
@@ -12916,14 +12886,14 @@ td_api::object_ptr<td_api::MessageContent> get_message_content_object(
         return td_api::make_object<td_api::giftPurchaseOfferStatePending>();
       }();
       return td_api::make_object<td_api::messageUpgradedGiftPurchaseOffer>(
-          m->star_gift.get_upgraded_gift_object(td), std::move(state), m->price.get_gift_resale_price_object(),
+          m->star_gift.get_upgraded_gift_object(td), std::move(state), m->price.get_gift_resale_price_object(td),
           m->expires_at);
     }
     case MessageContentType::StarGiftPurchaseOfferDeclined: {
       const auto *m = static_cast<const MessageStarGiftPurchaseOfferDeclined *>(content);
       return td_api::make_object<td_api::messageUpgradedGiftPurchaseOfferRejected>(
-          m->star_gift.get_upgraded_gift_object(td), m->price.get_gift_resale_price_object(), m->offer_message_id.get(),
-          m->was_expired);
+          m->star_gift.get_upgraded_gift_object(td), m->price.get_gift_resale_price_object(td),
+          m->offer_message_id.get(), m->was_expired);
     }
     case MessageContentType::NewCreatorPending: {
       const auto *m = static_cast<const MessageNewCreatorPending *>(content);
