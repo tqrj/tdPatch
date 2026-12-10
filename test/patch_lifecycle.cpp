@@ -424,9 +424,9 @@ TEST(Patch, MobileFirebaseChallengeDoesNotDegradeToSms) {
   {
     td::SendCodeHelper helper;
     // Raw bytes 0x01, 0x02, 0x03, 0xfe, 0xff => RFC 4648 base64url without '=' padding: "AQID_v8"
-    auto status = helper.on_sent_code(make_firebase_sent_code("", 987654321LL, td::string("\x01\x02\x03\xfe\xff", 5),
-                                                              "", 0, 5),
-                                      td::LoginPlatform::Android);
+    auto status = helper.on_sent_code(
+        make_firebase_sent_code("", td::int64{987654321}, td::string("\x01\x02\x03\xfe\xff", 5), "", 0, 5),
+        td::LoginPlatform::Android);
     ASSERT_TRUE(status.is_ok());
     auto info = helper.get_authentication_code_info_object();
     ASSERT_EQ(td::td_api::authenticationCodeTypeFirebaseAndroid::ID, info->type_->get_id());
@@ -436,7 +436,7 @@ TEST(Patch, MobileFirebaseChallengeDoesNotDegradeToSms) {
     auto *pi = static_cast<const td::td_api::firebaseDeviceVerificationParametersPlayIntegrity *>(
         fb->device_verification_parameters_.get());
     ASSERT_EQ("AQID_v8", pi->nonce_);
-    ASSERT_EQ(987654321LL, pi->cloud_project_number_);
+    ASSERT_EQ(td::int64{987654321}, pi->cloud_project_number_);
 
     auto r_req = helper.request_firebase_sms("pi-token-1", td::LoginPlatform::Android);
     ASSERT_TRUE(r_req.is_ok());
@@ -693,7 +693,7 @@ TEST(Patch, BoundedMainSessionSnapshotEndToEnd) {
     pmc.set("auth", "ok");
     pmc.set("main_dc_id", "4");
     pmc.set("my_id", "777");
-    td::mtproto::AuthKey auth_key(987654321ULL, td::string(raw_key));
+    td::mtproto::AuthKey auth_key(td::uint64{987654321}, td::string(raw_key));
     auth_key.set_auth_flag(true);
     pmc.set("auth4", td::serialize(auth_key));
     binlog->close().ensure();

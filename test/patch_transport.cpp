@@ -90,7 +90,9 @@ class LoopbackConnection final : public td::mtproto::RawConnection {
     if (pending_ping_ != 0 && reply) {
       td::mtproto::PacketInfo info;
       info.session_id = session_id_;
-      info.message_id = MessageId((static_cast<td::uint64>(td::Time::now() * 4294967296.0) & ~3ULL) | 1);
+      info.message_id =
+          MessageId(static_cast<td::uint64>((static_cast<td::uint64>(td::Time::now() * 4294967296.0) & ~td::uint64{3}) |
+                                            td::uint64{1}));
       td::BufferSlice packet(36);
       td::TlStorerUnsafe storer(packet.as_mutable_slice().ubegin());
       storer.store_long(info.message_id.get());
