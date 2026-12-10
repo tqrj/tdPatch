@@ -78,7 +78,8 @@ void NetQueryVerifier::check_recaptcha(NetQueryPtr query, string action, string 
   CHECK(query->is_ready());
   CHECK(query->is_error());
 
-  if (action.empty() || recaptcha_key_id.empty() || !check_utf8(action) || !check_utf8(recaptcha_key_id)) {
+  if (trim(Slice(action)).empty() || trim(Slice(recaptcha_key_id)).empty() || !check_utf8(action) ||
+      !check_utf8(recaptcha_key_id)) {
     LOG(ERROR) << "Receive invalid reCAPTCHA parameters";
     query->set_error(Status::Error(400, "Invalid reCAPTCHA parameters"));
     G()->net_query_dispatcher().dispatch(std::move(query));
@@ -101,6 +102,9 @@ void NetQueryVerifier::set_verification_token(int64 query_id, string &&token, Pr
   auto it = queries_.find(query_id);
   if (it == queries_.end()) {
     return promise.set_error(400, "Verification not found");
+  }
+  if (!token.empty() && trim(Slice(token)).empty()) {
+    return promise.set_error(400, "Invalid verification token");
   }
   auto query = std::move(it->second.first);
   auto verification_query = std::move(it->second.second);

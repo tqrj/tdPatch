@@ -1090,7 +1090,11 @@ def main():
 +  verification_query.type_ =
 +      verification_type == VerificationType::PlayIntegrity ? Query::Type::PlayIntegrity : Query::Type::ApnsSecret;
 -  if (!check_utf8(action) || !check_utf8(recaptcha_key_id)) {
-+  if (action.empty() || recaptcha_key_id.empty() || !check_utf8(action) || !check_utf8(recaptcha_key_id)) {
++  if (trim(Slice(action)).empty() || trim(Slice(recaptcha_key_id)).empty() || !check_utf8(action) ||
++      !check_utf8(recaptcha_key_id)) {
++  if (!token.empty() && trim(Slice(token)).empty()) {
++    return promise.set_error(400, "Invalid verification token");
++  }
 -  } else if (verification_query.type_ == Query::Type::Verification) {
 -#if TD_ANDROID
 +  } else if (verification_query.type_ == Query::Type::PlayIntegrity) {

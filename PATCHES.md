@@ -81,6 +81,13 @@ Go 绑定从同一个 tdPatch 提交生成。构建和测试命令见下文的�
 - `SendCodeHelper` 在内存记录 `firebaseAuthenticationSettingsIos.device_token`（不改变 `SendCodeHelper.hpp` binlog 格式），在 `LoginPlatform::Ios` 下调用 `request_firebase_sms(token)` 时显式拒绝 `token == device_token`（返回 `400 "Device token must not be used as iOS push secret"`），作为原生层零替代铁律防线。
 - `test/patch_ios_apns.cpp` 纳入 `test-patches`，在 Linux 与 macOS 上离线验证 iOS `firebaseAuthenticationSettingsIos`（`is_app_sandbox=false/true`）、`authenticationCodeTypeFirebaseIos`（保留 `receipt`/`push_timeout` 并自动补 `next_type=Sms`、错平台/缺 `receipt` 报错不退化）、`request_firebase_sms` 仅填充 `ios_push_secret` 并拒绝空串与 `device_token` 替代，以及 `403 APNS_VERIFY_CHECK_<nonce>` 挂起/恢复精确序列化 `invokeWithApnsSecretPrefix#0dae54f8`、空 token 中止（`400 VERIFICATION_FAILED`）、未知/重复 ID、畸形/非 UTF-8 nonce 与 `close()` 中止清理。
 
+## 移动 reCAPTCHA 原请求恢复与边界加固（Spec #1 / Ticket #10）
+
+- `NetQueryVerifier::check_recaptcha` 与 `set_verification_token` 进一步加固：
+  - 除空串与非 UTF-8 外，空白 `action` 或空白 `recaptcha_key_id`（含缺失 `__`、空 `action`、空 `recaptcha_key_id`）均直接拒绝并返回 `400 "Invalid reCAPTCHA parameters"`，不发出 `updateApplicationRecaptchaVerificationRequired`。
+  - `setApplicationVerificationToken(verification_id, token)` 显式拒绝非空但全空白的 `token`（返回 `400 "Invalid verification token"` 且不消费挂起请求），同时保留空串 `""` 中止原请求（`Ok` + 原请求 `400 "VERIFICATION_FAILED"`）、重复/未知 ID 返回 `400 "Verification not found"` 及 `close()` 触发 `500 "Request aborted"` 的契约。
+- `test/patch_recaptcha.cpp` 纳入 `test-patches`，在 Linux 与 macOS 上离线验证 `LoginPlatform::Android` 与 `LoginPlatform::Ios` 的 `403 RECAPTCHA_CHECK_<action>__<recaptcha_key_id>`（含单下划线 `auth_login`）→ `updateApplicationRecaptchaVerificationRequired` → `setApplicationVerificationToken` → `invokeWithReCaptchaPrefix#adbb0f94` 原请求恢复、畸形/空白参数拒绝、空白 token 拒绝、空 token 中止、未知/重复 ID、`close()` 清理，以及同进程与 Play Integrity、APNS、`LoginPlatform::Native` 的严格隔离。
+
 `test/patch_profile.cpp` 使用已确认的两个 Seam：`Td::send_update → TdCallback` 和
 `Td::request → TdCallback`。测试覆盖全部 22 类过滤、关键更新与请求响应保留、关闭通知，
 以及统计请求在初始化前排队、初始化后调用、显式覆盖和持久化 false 后重新打开的行为。
