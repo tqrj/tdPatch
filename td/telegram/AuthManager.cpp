@@ -761,10 +761,13 @@ void AuthManager::set_firebase_token(uint64 query_id, string token) {
   if (token.empty()) {
     return on_query_error(query_id, Status::Error(400, "Token must be non-empty"));
   }
+  auto r_request = send_code_helper_.request_firebase_sms(token, G()->get_login_platform());
+  if (r_request.is_error()) {
+    return on_query_error(query_id, r_request.move_as_error());
+  }
   on_new_query(query_id);
 
-  start_net_query(NetQueryType::RequestFirebaseSms,
-                  G()->net_query_creator().create_unauth(send_code_helper_.request_firebase_sms(token)));
+  start_net_query(NetQueryType::RequestFirebaseSms, G()->net_query_creator().create_unauth(r_request.move_as_ok()));
 }
 
 void AuthManager::report_missing_code(uint64 query_id, string mobile_network_code) {
@@ -1128,7 +1131,10 @@ void AuthManager::on_sent_code(telegram_api::object_ptr<telegram_api::auth_SentC
     }
     update_state(State::WaitEmailCode);
   } else {
-    send_code_helper_.on_sent_code(std::move(sent_code));
+    auto status = send_code_helper_.on_sent_code(std::move(sent_code), G()->get_login_platform());
+    if (status.is_error()) {
+      return on_current_query_error(std::move(status));
+    }
     update_state(State::WaitCode);
   }
   on_current_query_ok();

@@ -480,6 +480,7 @@ void Td::start_up() {
   VLOG(td_init) << "Create Global";
   old_context_ = set_context(std::make_shared<Global>());
   G()->set_net_query_stats(td_options_.net_query_stats);
+  G()->set_login_platform(td_options_.login_platform);
   inc_request_actor_refcnt();  // guard
   inc_actor_refcnt();          // guard
 

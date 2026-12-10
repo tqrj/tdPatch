@@ -132,6 +132,10 @@ int json_create_client_id() {
   return static_cast<int>(get_manager()->create_client_id());
 }
 
+int json_create_client_id_with_platform(ClientManager::LoginPlatform login_platform) {
+  return static_cast<int>(get_manager()->create_client_id(login_platform));
+}
+
 void json_send(int client_id, Slice request) {
   auto parsed_request = to_request(request);
   auto request_id = extra_id.fetch_add(1, std::memory_order_relaxed);

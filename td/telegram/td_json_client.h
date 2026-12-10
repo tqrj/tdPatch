@@ -57,11 +57,26 @@ extern "C" {
 #endif
 
 /**
+ * Explicit immutable per-client login platform values for td_create_client_id_with_platform.
+ */
+enum {
+  TD_LOGIN_PLATFORM_NATIVE = 0,
+  TD_LOGIN_PLATFORM_ANDROID = 1,
+  TD_LOGIN_PLATFORM_IOS = 2
+};
+
+/**
  * Returns an opaque identifier of a new TDLib instance.
  * The TDLib instance will not send updates until the first request is sent to it.
  * \return Opaque identifier of a new TDLib instance.
  */
 TDJSON_EXPORT int td_create_client_id();
+
+/**
+ * Returns an opaque identifier of a new TDLib instance bound to an explicit immutable login platform.
+ * Returns 0 if platform is not one of TD_LOGIN_PLATFORM_NATIVE, TD_LOGIN_PLATFORM_ANDROID, or TD_LOGIN_PLATFORM_IOS.
+ */
+TDJSON_EXPORT int td_create_client_id_with_platform(int platform);
 
 /**
  * Sends request to the TDLib client. May be called from any thread.
@@ -119,10 +134,45 @@ typedef struct td_main_session_snapshot {
 } td_main_session_snapshot;
 
 /**
+ * Status codes returned by main session snapshot functions.
+ */
+enum {
+  TD_MAIN_SESSION_SNAPSHOT_OK = 0,
+  TD_MAIN_SESSION_SNAPSHOT_UNAVAILABLE = -1,
+  TD_MAIN_SESSION_SNAPSHOT_NOT_AUTHORIZED = -2,
+  TD_MAIN_SESSION_SNAPSHOT_UNSUPPORTED = -3,
+  TD_MAIN_SESSION_SNAPSHOT_TIMEOUT = -4,
+  TD_MAIN_SESSION_SNAPSHOT_CANCELED = -5
+};
+
+/**
  * Synchronously reads an in-memory snapshot of the client's active main authorized session without touching td.binlog.
- * Returns 0 on success, -1 if client_id/out is invalid or client is inactive/closed, -2 if not authorized, -3 if unsupported.
+ * Bounded by a default timeout (30000 ms).
+ * Returns 0 on success, -1 if client_id/out is invalid or client is inactive/closed, -2 if not authorized,
+ * -3 if unsupported, -4 on timeout, -5 if canceled.
  */
 TDJSON_EXPORT int td_get_main_session_snapshot(int client_id, td_main_session_snapshot *out);
+
+/**
+ * Starts an asynchronous in-memory main session snapshot request for client_id.
+ * Returns a positive request_id on success, or a negative TD_MAIN_SESSION_SNAPSHOT_* error code immediately.
+ */
+TDJSON_EXPORT int64_t td_start_main_session_snapshot(int client_id);
+
+/**
+ * Waits up to timeout_ms milliseconds for a snapshot request started by td_start_main_session_snapshot.
+ * Can be woken early by td_cancel_main_session_snapshot from another thread.
+ * Always consumes request_id before returning.
+ * Returns TD_MAIN_SESSION_SNAPSHOT_OK (0) on success or a negative TD_MAIN_SESSION_SNAPSHOT_* error code.
+ */
+TDJSON_EXPORT int td_wait_main_session_snapshot(int64_t request_id, int32_t timeout_ms,
+                                                td_main_session_snapshot *out);
+
+/**
+ * Cancels an in-flight snapshot request started by td_start_main_session_snapshot and wakes any waiter immediately.
+ * Safe to call concurrently with or after td_wait_main_session_snapshot.
+ */
+TDJSON_EXPORT void td_cancel_main_session_snapshot(int64_t request_id);
 
 /**
  * \file

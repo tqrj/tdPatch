@@ -55,6 +55,19 @@ Go 绑定从同一个 tdPatch 提交生成。构建和测试命令见下文的�
   已授权客户端当前内存中的主会话快照（`main_dc_id`、`is_test_dc`、`my_id`、`auth_key`），不改
   `td_api.tl`、不走日志与磁盘，避免客户端运行期间外部再次打开 `td.binlog` 引发 Windows 共享冲突。
 
+## 每 client 不可变登录平台与有界可取消主会话快照（Spec #1 / Ticket #2）
+
+- 新增每 client 创建期不可变 `LoginPlatform`（`Native=0` / `Android=1` / `Ios=2`）：
+  - 通过 `ClientManager::create_client_id(LoginPlatform)` 与导出 C 符号 `td_create_client_id_with_platform(int)`（同步加入 `tdclientjson_export_list`）绑定至该 client 的 `Td::Options` → `Global`，整个生命周期只读不可变，不写入 `config_pmc`，不依赖 `api_id`、设备字符串或宿主机编译宏猜测平台；非法值返回 `0`。
+  - 默认 `create_client_id()` / `td_create_client_id()` 保持 `Native`，不改变既有调用方行为。
+  - `getOption("login_platform")` 只读返回 `"native"` / `"android"` / `"ios"`；`setOption("login_platform", ...)` 返回 `400 "Option can't be set"`。
+  - `SendCodeHelper` 按运行时每 client `LoginPlatform` 解析 `auth.sentCodeTypeFirebaseSms` 与构造 `auth.requestFirebaseSms`：`Android` / `Ios` 遇到不匹配或未知 Firebase 挑战时显式返回 400 错误，绝不在 Linux/macOS 上静默退化为普通 `Sms`；`Native` 保持上游编译期行为。
+- 原生主会话快照改造为真正有界且可取消（`MainSessionSnapshotWaiter`）：
+  - 新增 `ClientManager::{start,wait,cancel,discard}_main_session_snapshot` 及导出 C 符号 `td_start_main_session_snapshot`、`td_wait_main_session_snapshot`、`td_cancel_main_session_snapshot`（同步加入 `tdclientjson_export_list`），区分返回码：`0` 成功、`-1` 不可用/无效/已关闭、`-2` 未授权、`-3` 不支持、`-4` 超时、`-5` 已取消。
+  - `wait` 基于 `std::condition_variable::wait_for` 真正有界，并发 `cancel` 通过整数请求 ID 查表唤醒且避免 UAF；超时/取消后标记 `abandoned`，晚到结果中的 256 字节 `auth_key` 立即清零丢弃。
+  - 保留 `td_get_main_session_snapshot` 既有符号，默认改为 30000ms 有界等待。
+- `test/patch_lifecycle.cpp` 纳入 `test-patches`，离线覆盖同进程多平台/身份/`utc_time_offset=0` 隔离与不可变性、首个 `MtprotoHeader` 校验、移动 Firebase 挑战不退化为 `Sms`、代理初始化失败不直连回退与重开 UTC 保护、以及有界快照端到端/超时/取消唤醒/晚到 256B 密钥清零。
+
 `test/patch_profile.cpp` 使用已确认的两个 Seam：`Td::send_update → TdCallback` 和
 `Td::request → TdCallback`。测试覆盖全部 22 类过滤、关键更新与请求响应保留、关闭通知，
 以及统计请求在初始化前排队、初始化后调用、显式覆盖和持久化 false 后重新打开的行为。

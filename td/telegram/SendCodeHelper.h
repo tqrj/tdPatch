@@ -6,6 +6,7 @@
 //
 #pragma once
 
+#include "td/telegram/LoginPlatform.h"
 #include "td/telegram/td_api.h"
 #include "td/telegram/telegram_api.h"
 
@@ -17,7 +18,8 @@ namespace td {
 
 class SendCodeHelper {
  public:
-  void on_sent_code(telegram_api::object_ptr<telegram_api::auth_sentCode> sent_code);
+  Status on_sent_code(telegram_api::object_ptr<telegram_api::auth_sentCode> sent_code,
+                      LoginPlatform login_platform = LoginPlatform::Native);
 
   void on_phone_code_hash(string &&phone_code_hash);
 
@@ -32,7 +34,8 @@ class SendCodeHelper {
   telegram_api::auth_sendCode send_code(string phone_number, const Settings &settings, int32 api_id,
                                         const string &api_hash);
 
-  telegram_api::auth_requestFirebaseSms request_firebase_sms(const string &token);
+  Result<telegram_api::auth_requestFirebaseSms> request_firebase_sms(
+      const string &token, LoginPlatform login_platform = LoginPlatform::Native);
 
   telegram_api::auth_reportMissingCode report_missing_code(const string &mobile_network_code);
 
@@ -108,8 +111,8 @@ class SendCodeHelper {
 
   static AuthenticationCodeInfo get_authentication_code_info(
       tl_object_ptr<telegram_api::auth_CodeType> &&code_type_ptr);
-  static AuthenticationCodeInfo get_sent_authentication_code_info(
-      tl_object_ptr<telegram_api::auth_SentCodeType> &&sent_code_type_ptr);
+  static Result<AuthenticationCodeInfo> get_sent_authentication_code_info(
+      tl_object_ptr<telegram_api::auth_SentCodeType> &&sent_code_type_ptr, LoginPlatform login_platform);
 
   static td_api::object_ptr<td_api::AuthenticationCodeType> get_authentication_code_type_object(
       const AuthenticationCodeInfo &authentication_code_info);

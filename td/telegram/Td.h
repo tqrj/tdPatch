@@ -7,6 +7,7 @@
 #pragma once
 
 #include "td/telegram/Client.h"
+#include "td/telegram/LoginPlatform.h"
 #include "td/telegram/net/MtprotoHeader.h"
 #include "td/telegram/net/NetQuery.h"
 #include "td/telegram/net/NetQueryStats.h"
@@ -145,6 +146,7 @@ class Td final : public Actor {
 
   struct Options {
     std::shared_ptr<NetQueryStats> net_query_stats;
+    LoginPlatform login_platform = LoginPlatform::Native;
   };
 
   Td(unique_ptr<TdCallback> callback, Options options);

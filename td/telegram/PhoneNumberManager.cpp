@@ -234,7 +234,7 @@ void PhoneNumberManager::on_send_code_result(Result<telegram_api::object_ptr<tel
       break;
   }
 
-  send_code_helper_.on_sent_code(std::move(sent_code));
+  TRY_STATUS_PROMISE(promise, send_code_helper_.on_sent_code(std::move(sent_code), G()->get_login_platform()));
   state_ = State::WaitCode;
 
   promise.set_value(send_code_helper_.get_authentication_code_info_object());
@@ -289,7 +289,8 @@ void PhoneNumberManager::send_firebase_sms(const string &token, Promise<Unit> &&
     return promise.set_error(400, "Token must be non-empty");
   }
 
-  td_->create_handler<RequestFirebaseSmsQuery>(std::move(promise))->send(send_code_helper_.request_firebase_sms(token));
+  TRY_RESULT_PROMISE(promise, request, send_code_helper_.request_firebase_sms(token, G()->get_login_platform()));
+  td_->create_handler<RequestFirebaseSmsQuery>(std::move(promise))->send(std::move(request));
 }
 
 void PhoneNumberManager::report_missing_code(const string &mobile_network_code, Promise<Unit> &&promise) {

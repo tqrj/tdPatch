@@ -16,9 +16,11 @@
 
 namespace td {
 
-void SendCodeHelper::on_sent_code(telegram_api::object_ptr<telegram_api::auth_sentCode> sent_code) {
+Status SendCodeHelper::on_sent_code(telegram_api::object_ptr<telegram_api::auth_sentCode> sent_code,
+                                    LoginPlatform login_platform) {
+  TRY_RESULT(sent_code_info, get_sent_authentication_code_info(std::move(sent_code->type_), login_platform));
   phone_code_hash_ = std::move(sent_code->phone_code_hash_);
-  sent_code_info_ = get_sent_authentication_code_info(std::move(sent_code->type_));
+  sent_code_info_ = std::move(sent_code_info);
   next_code_info_ = get_authentication_code_info(std::move(sent_code->next_type_));
   next_code_timestamp_ = Time::now() + sent_code->timeout_;
 
@@ -28,6 +30,7 @@ void SendCodeHelper::on_sent_code(telegram_api::object_ptr<telegram_api::auth_se
        sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseIos)) {
     next_code_info_ = {AuthenticationCodeInfo::Type::Sms, sent_code_info_.length, string()};
   }
+  return Status::OK();
 }
 
 void SendCodeHelper::on_phone_code_hash(string &&phone_code_hash) {
@@ -109,21 +112,43 @@ telegram_api::auth_sendCode SendCodeHelper::send_code(string phone_number, const
   return telegram_api::auth_sendCode(phone_number_, api_id, api_hash, get_input_code_settings(settings));
 }
 
-telegram_api::auth_requestFirebaseSms SendCodeHelper::request_firebase_sms(const string &token) {
+Result<telegram_api::auth_requestFirebaseSms> SendCodeHelper::request_firebase_sms(const string &token,
+                                                                                   LoginPlatform login_platform) {
   string safety_net_token;
   string play_integrity_token;
   string ios_push_secret;
+  switch (login_platform) {
+    case LoginPlatform::Android:
+      if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet) {
+        safety_net_token = token;
+      } else if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity) {
+        play_integrity_token = token;
+      } else {
+        return Status::Error(400, "Firebase SMS challenge is not active for Android");
+      }
+      break;
+    case LoginPlatform::Ios:
+      if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseIos) {
+        ios_push_secret = token;
+      } else {
+        return Status::Error(400, "Firebase SMS challenge is not active for iOS");
+      }
+      break;
+    case LoginPlatform::Native:
+    default:
 #if TD_ANDROID
-  if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet) {
-    safety_net_token = token;
-  } else if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity) {
-    play_integrity_token = token;
-  }
+      if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet) {
+        safety_net_token = token;
+      } else if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity) {
+        play_integrity_token = token;
+      }
 #elif TD_DARWIN
-  if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseIos) {
-    ios_push_secret = token;
-  }
+      if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseIos) {
+        ios_push_secret = token;
+      }
 #endif
+      break;
+  }
   return telegram_api::auth_requestFirebaseSms(0, phone_number_, phone_code_hash_, safety_net_token,
                                                play_integrity_token, ios_push_secret);
 }
@@ -178,8 +203,8 @@ SendCodeHelper::AuthenticationCodeInfo SendCodeHelper::get_authentication_code_i
   }
 }
 
-SendCodeHelper::AuthenticationCodeInfo SendCodeHelper::get_sent_authentication_code_info(
-    tl_object_ptr<telegram_api::auth_SentCodeType> &&sent_code_type_ptr) {
+Result<SendCodeHelper::AuthenticationCodeInfo> SendCodeHelper::get_sent_authentication_code_info(
+    tl_object_ptr<telegram_api::auth_SentCodeType> &&sent_code_type_ptr, LoginPlatform login_platform) {
   CHECK(sent_code_type_ptr != nullptr);
   switch (sent_code_type_ptr->get_id()) {
     case telegram_api::auth_sentCodeTypeApp::ID: {
@@ -210,23 +235,44 @@ SendCodeHelper::AuthenticationCodeInfo SendCodeHelper::get_sent_authentication_c
     }
     case telegram_api::auth_sentCodeTypeFirebaseSms::ID: {
       auto code_type = move_tl_object_as<telegram_api::auth_sentCodeTypeFirebaseSms>(sent_code_type_ptr);
+      switch (login_platform) {
+        case LoginPlatform::Android:
+          if (!code_type->nonce_.empty()) {
+            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet, code_type->length_,
+                                          code_type->nonce_.as_slice().str()};
+          }
+          if (!code_type->play_integrity_nonce_.empty()) {
+            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity,
+                                          code_type->length_, code_type->play_integrity_nonce_.as_slice().str(), 0,
+                                          code_type->play_integrity_project_id_};
+          }
+          return Status::Error(400, "Unsupported Firebase authentication challenge for Android");
+        case LoginPlatform::Ios:
+          if (!code_type->receipt_.empty()) {
+            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseIos, code_type->length_,
+                                          std::move(code_type->receipt_), code_type->push_timeout_};
+          }
+          return Status::Error(400, "Unsupported Firebase authentication challenge for iOS");
+        case LoginPlatform::Native:
+        default:
 #if TD_ANDROID
-      if (!code_type->nonce_.empty()) {
-        return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet, code_type->length_,
-                                      code_type->nonce_.as_slice().str()};
-      }
-      if (!code_type->play_integrity_nonce_.empty()) {
-        return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity, code_type->length_,
-                                      code_type->play_integrity_nonce_.as_slice().str(), 0,
-                                      code_type->play_integrity_project_id_};
-      }
+          if (!code_type->nonce_.empty()) {
+            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet, code_type->length_,
+                                          code_type->nonce_.as_slice().str()};
+          }
+          if (!code_type->play_integrity_nonce_.empty()) {
+            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity,
+                                          code_type->length_, code_type->play_integrity_nonce_.as_slice().str(), 0,
+                                          code_type->play_integrity_project_id_};
+          }
 #elif TD_DARWIN
-      if (!code_type->receipt_.empty()) {
-        return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseIos, code_type->length_,
-                                      std::move(code_type->receipt_), code_type->push_timeout_};
-      }
+          if (!code_type->receipt_.empty()) {
+            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseIos, code_type->length_,
+                                          std::move(code_type->receipt_), code_type->push_timeout_};
+          }
 #endif
-      return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::Sms, code_type->length_, ""};
+          return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::Sms, code_type->length_, ""};
+      }
     }
     case telegram_api::auth_sentCodeTypeSmsWord::ID: {
       auto code_type = move_tl_object_as<telegram_api::auth_sentCodeTypeSmsWord>(sent_code_type_ptr);

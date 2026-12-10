@@ -36,6 +36,8 @@ class ClientJson final {
 
 int json_create_client_id();
 
+int json_create_client_id_with_platform(ClientManager::LoginPlatform login_platform);
+
 void json_send(int client_id, Slice request);
 
 const char *json_receive(double timeout);

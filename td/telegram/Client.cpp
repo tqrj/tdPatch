@@ -6,6 +6,8 @@
 //
 #include "td/telegram/Client.h"
 
+#include "td/telegram/LoginPlatform.h"
+#include "td/telegram/MainSessionSnapshotWaiter.h"
 #include "td/telegram/Td.h"
 #include "td/telegram/TdCallback.h"
 
@@ -39,6 +41,15 @@
 #include <queue>
 
 namespace td {
+
+static bool to_internal_login_platform(ClientManager::LoginPlatform platform, LoginPlatform &out) {
+  auto raw = static_cast<int32>(platform);
+  if (!is_valid_login_platform(raw)) {
+    return false;
+  }
+  out = static_cast<LoginPlatform>(raw);
+  return true;
+}
 
 #if TD_THREAD_UNSUPPORTED || TD_EVENTFD_UNSUPPORTED
 class TdReceiver {
@@ -89,14 +100,25 @@ class TdReceiver {
 class ClientManager::Impl final {
  public:
   ClientId create_client_id() {
+    return create_client_id(ClientManager::LoginPlatform::Native);
+  }
+
+  ClientId create_client_id(ClientManager::LoginPlatform login_platform) {
+    ::td::LoginPlatform internal_platform;
+    if (!to_internal_login_platform(login_platform, internal_platform)) {
+      return 0;
+    }
     CHECK(client_id_ != std::numeric_limits<ClientId>::max());
     auto client_id = ++client_id_;
-    pending_clients_.insert(client_id);
+    pending_clients_.emplace(client_id, internal_platform);
     return client_id;
   }
 
   void send(ClientId client_id, RequestId request_id, td_api::object_ptr<td_api::Function> &&request) {
-    if (pending_clients_.erase(client_id) != 0) {
+    auto pending_it = pending_clients_.find(client_id);
+    if (pending_it != pending_clients_.end()) {
+      auto login_platform = pending_it->second;
+      pending_clients_.erase(pending_it);
       if (tds_.empty()) {
         CHECK(concurrent_scheduler_ == nullptr);
         CHECK(options_.net_query_stats == nullptr);
@@ -104,14 +126,31 @@ class ClientManager::Impl final {
         concurrent_scheduler_ = make_unique<ConcurrentScheduler>(0, 0);
         concurrent_scheduler_->start();
       }
-      tds_[client_id] =
-          concurrent_scheduler_->create_actor_unsafe<Td>(0, "Td", receiver_.create_callback(client_id), options_);
+      auto td_options = options_;
+      td_options.login_platform = login_platform;
+      tds_[client_id] = concurrent_scheduler_->create_actor_unsafe<Td>(0, "Td", receiver_.create_callback(client_id),
+                                                                       std::move(td_options));
     }
     requests_.push_back({client_id, request_id, std::move(request)});
   }
 
-  int get_main_session_snapshot(ClientId client_id, ClientManager::MainSessionSnapshot &out) {
+  int get_main_session_snapshot(ClientId client_id, std::int32_t timeout_ms, ClientManager::MainSessionSnapshot &out) {
     return -3;
+  }
+
+  ClientManager::SnapshotRequestId start_main_session_snapshot(ClientId client_id) {
+    return -3;
+  }
+
+  int wait_main_session_snapshot(ClientManager::SnapshotRequestId request_id, std::int32_t timeout_ms,
+                                 ClientManager::MainSessionSnapshot &out) {
+    return -3;
+  }
+
+  void cancel_main_session_snapshot(ClientManager::SnapshotRequestId request_id) {
+  }
+
+  void discard_main_session_snapshot(ClientManager::SnapshotRequestId request_id) {
   }
 
   Response receive(double timeout) {
@@ -213,7 +252,7 @@ class ClientManager::Impl final {
   unique_ptr<ConcurrentScheduler> concurrent_scheduler_;
   ClientId client_id_{0};
   Td::Options options_;
-  FlatHashSet<int32> pending_clients_;
+  FlatHashMap<int32, ::td::LoginPlatform> pending_clients_;
   FlatHashMap<int32, ActorOwn<Td>> tds_;
 };
 
@@ -246,7 +285,7 @@ class MultiTd final : public Actor {
  public:
   explicit MultiTd(Td::Options options) : options_(std::move(options)) {
   }
-  void create(int32 td_id, unique_ptr<TdCallback> callback) {
+  void create(int32 td_id, unique_ptr<TdCallback> callback, LoginPlatform login_platform) {
     auto &td = tds_[td_id];
     CHECK(td.empty());
 
@@ -254,7 +293,9 @@ class MultiTd final : public Actor {
     auto context = std::make_shared<ActorContext>();
     auto old_context = set_context(context);
     auto old_tag = set_tag(to_string(td_id));
-    td = create_actor<Td>("Td", std::move(callback), options_);
+    auto options = options_;
+    options.login_platform = login_platform;
+    td = create_actor<Td>("Td", std::move(callback), std::move(options));
     set_context(std::move(old_context));
     set_tag(std::move(old_tag));
   }
@@ -395,10 +436,10 @@ class MultiImpl {
     return static_cast<int32>(result);
   }
 
-  void create(int32 td_id, unique_ptr<TdCallback> callback) {
+  void create(int32 td_id, unique_ptr<TdCallback> callback, LoginPlatform login_platform = LoginPlatform::Native) {
     LOG(INFO) << "Initialize client " << td_id;
     auto guard = concurrent_scheduler_->get_send_guard();
-    send_closure(multi_td_, &MultiTd::create, td_id, std::move(callback));
+    send_closure(multi_td_, &MultiTd::create, td_id, std::move(callback), login_platform);
   }
 
   static bool is_valid_client_id(int32 client_id) {
@@ -411,29 +452,10 @@ class MultiImpl {
     send_closure(multi_td_, &MultiTd::send, client_id, request_id, std::move(request));
   }
 
-  Result<ClientManager::MainSessionSnapshot> get_main_session_snapshot(ClientManager::ClientId client_id) {
-    struct WaitState {
-      std::mutex mutex;
-      std::condition_variable cv;
-      bool ready = false;
-      Result<ClientManager::MainSessionSnapshot> result;
-    };
-    auto state = std::make_shared<WaitState>();
-    auto promise = PromiseCreator::lambda([state](Result<ClientManager::MainSessionSnapshot> r_snapshot) {
-      {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        state->result = std::move(r_snapshot);
-        state->ready = true;
-      }
-      state->cv.notify_one();
-    });
-    {
-      auto guard = concurrent_scheduler_->get_send_guard();
-      send_closure(multi_td_, &MultiTd::get_main_session_snapshot, client_id, std::move(promise));
-    }
-    std::unique_lock<std::mutex> lock(state->mutex);
-    state->cv.wait(lock, [&] { return state->ready; });
-    return std::move(state->result);
+  void start_main_session_snapshot(ClientManager::ClientId client_id,
+                                   Promise<ClientManager::MainSessionSnapshot> promise) {
+    auto guard = concurrent_scheduler_->get_send_guard();
+    send_closure(multi_td_, &MultiTd::get_main_session_snapshot, client_id, std::move(promise));
   }
 
   void close(ClientManager::ClientId client_id) {
@@ -519,11 +541,19 @@ class MultiImplPool {
 class ClientManager::Impl final {
  public:
   ClientId create_client_id() {
+    return create_client_id(ClientManager::LoginPlatform::Native);
+  }
+
+  ClientId create_client_id(ClientManager::LoginPlatform login_platform) {
+    ::td::LoginPlatform internal_platform;
+    if (!to_internal_login_platform(login_platform, internal_platform)) {
+      return 0;
+    }
     auto client_id = MultiImpl::create_id();
     LOG(INFO) << "Created managed client " << client_id;
     {
       auto lock = impls_mutex_.lock_write();
-      impls_[client_id];  // create empty MultiImplInfo
+      impls_[client_id].login_platform = internal_platform;
     }
     return client_id;
   }
@@ -544,7 +574,7 @@ class ClientManager::Impl final {
       it = impls_.find(client_id);
       if (it != impls_.end() && it->second.impl == nullptr) {
         it->second.impl = pool_.get();
-        it->second.impl->create(client_id, receiver_.create_callback(client_id));
+        it->second.impl->create(client_id, receiver_.create_callback(client_id), it->second.login_platform);
       }
       write_lock.reset();
 
@@ -558,25 +588,47 @@ class ClientManager::Impl final {
     it->second.impl->send(client_id, request_id, std::move(request));
   }
 
-  int get_main_session_snapshot(ClientId client_id, ClientManager::MainSessionSnapshot &out) {
+  ClientManager::SnapshotRequestId start_main_session_snapshot(ClientId client_id) {
     if (ExitGuard::is_exited() || !MultiImpl::is_valid_client_id(client_id)) {
-      return -1;
+      return MainSessionSnapshotWaiter::CODE_UNAVAILABLE;
     }
     std::shared_ptr<MultiImpl> impl;
     {
       auto lock = impls_mutex_.lock_read();
       auto it = impls_.find(client_id);
       if (it == impls_.end() || it->second.is_closed || it->second.impl == nullptr) {
-        return -1;
+        return MainSessionSnapshotWaiter::CODE_UNAVAILABLE;
       }
       impl = it->second.impl;
     }
-    auto r_snapshot = impl->get_main_session_snapshot(client_id);
-    if (r_snapshot.is_error()) {
-      return r_snapshot.error().code() == 401 ? -2 : -1;
+    auto req = snapshot_waiter_.create_request();
+    impl->start_main_session_snapshot(client_id, std::move(req.second));
+    return req.first;
+  }
+
+  int wait_main_session_snapshot(ClientManager::SnapshotRequestId request_id, std::int32_t timeout_ms,
+                                 ClientManager::MainSessionSnapshot &out) {
+    return snapshot_waiter_.wait(request_id, timeout_ms, out);
+  }
+
+  void cancel_main_session_snapshot(ClientManager::SnapshotRequestId request_id) {
+    snapshot_waiter_.cancel(request_id);
+  }
+
+  void discard_main_session_snapshot(ClientManager::SnapshotRequestId request_id) {
+    snapshot_waiter_.cancel_and_discard(request_id);
+  }
+
+  int get_main_session_snapshot(ClientId client_id, std::int32_t timeout_ms, ClientManager::MainSessionSnapshot &out) {
+    auto request_id = start_main_session_snapshot(client_id);
+    if (request_id <= 0) {
+      out.main_dc_id = 0;
+      out.is_test_dc = false;
+      out.my_id = 0;
+      MainSessionSnapshotWaiter::zero_auth_key(out.auth_key);
+      return static_cast<int>(request_id);
     }
-    out = r_snapshot.move_as_ok();
-    return 0;
+    return wait_main_session_snapshot(request_id, timeout_ms, out);
   }
 
   Response receive(double timeout) {
@@ -629,6 +681,7 @@ class ClientManager::Impl final {
   Impl(Impl &&) = delete;
   Impl &operator=(Impl &&) = delete;
   ~Impl() {
+    snapshot_waiter_.cancel_all();
     if (ExitGuard::is_exited()) {
       return;
     }
@@ -646,9 +699,11 @@ class ClientManager::Impl final {
   RwMutex impls_mutex_;
   struct MultiImplInfo {
     std::shared_ptr<MultiImpl> impl;
+    ::td::LoginPlatform login_platform = ::td::LoginPlatform::Native;
     bool is_closed = false;
   };
   FlatHashMap<ClientId, MultiImplInfo> impls_;
+  MainSessionSnapshotWaiter snapshot_waiter_;
   TdReceiver receiver_;
 };
 
@@ -732,12 +787,38 @@ ClientManager::ClientId ClientManager::create_client_id() {
   return impl_->create_client_id();
 }
 
+ClientManager::ClientId ClientManager::create_client_id(LoginPlatform login_platform) {
+  return impl_->create_client_id(login_platform);
+}
+
 void ClientManager::send(ClientId client_id, RequestId request_id, td_api::object_ptr<td_api::Function> &&request) {
   impl_->send(client_id, request_id, std::move(request));
 }
 
 int ClientManager::get_main_session_snapshot(ClientId client_id, MainSessionSnapshot &out) {
-  return impl_->get_main_session_snapshot(client_id, out);
+  static constexpr std::int32_t DEFAULT_MAIN_SESSION_SNAPSHOT_TIMEOUT_MS = 30000;
+  return impl_->get_main_session_snapshot(client_id, DEFAULT_MAIN_SESSION_SNAPSHOT_TIMEOUT_MS, out);
+}
+
+int ClientManager::get_main_session_snapshot(ClientId client_id, std::int32_t timeout_ms, MainSessionSnapshot &out) {
+  return impl_->get_main_session_snapshot(client_id, timeout_ms, out);
+}
+
+ClientManager::SnapshotRequestId ClientManager::start_main_session_snapshot(ClientId client_id) {
+  return impl_->start_main_session_snapshot(client_id);
+}
+
+int ClientManager::wait_main_session_snapshot(SnapshotRequestId request_id, std::int32_t timeout_ms,
+                                              MainSessionSnapshot &out) {
+  return impl_->wait_main_session_snapshot(request_id, timeout_ms, out);
+}
+
+void ClientManager::cancel_main_session_snapshot(SnapshotRequestId request_id) {
+  impl_->cancel_main_session_snapshot(request_id);
+}
+
+void ClientManager::discard_main_session_snapshot(SnapshotRequestId request_id) {
+  impl_->discard_main_session_snapshot(request_id);
 }
 
 ClientManager::Response ClientManager::receive(double timeout) {

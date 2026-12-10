@@ -73,11 +73,22 @@ class ClientManager final {
   using RequestId = std::uint64_t;
 
   /**
+   * Explicit immutable per-client login platform.
+   */
+  enum class LoginPlatform : std::int32_t { Native = 0, Android = 1, Ios = 2 };
+
+  /**
    * Returns an opaque identifier of a new TDLib instance.
    * The TDLib instance will not send updates until the first request is sent to it.
    * \return Opaque identifier of a new TDLib instance.
    */
   ClientId create_client_id();
+
+  /**
+   * Returns an opaque identifier of a new TDLib instance bound to an explicit immutable login platform.
+   * Returns 0 if login_platform is invalid.
+   */
+  ClientId create_client_id(LoginPlatform login_platform);
 
   /**
    * Sends request to TDLib. May be called from any thread.
@@ -118,10 +129,45 @@ class ClientManager final {
   };
 
   /**
+   * Request identifier for a bounded/cancellable main session snapshot operation.
+   */
+  using SnapshotRequestId = std::int64_t;
+
+  /**
    * Synchronously reads an in-memory snapshot of the client's active main authorized session without touching td.binlog.
-   * Returns 0 on success, -1 if client_id is invalid/inactive/closed, -2 if not authorized, -3 if unsupported.
+   * Bounded by a default timeout (30000 ms).
+   * Returns 0 on success, -1 if client_id is invalid/inactive/closed, -2 if not authorized, -3 if unsupported,
+   * -4 on timeout, -5 if canceled.
    */
   int get_main_session_snapshot(ClientId client_id, MainSessionSnapshot &out);
+
+  /**
+   * Synchronously reads an in-memory snapshot bounded by timeout_ms milliseconds.
+   */
+  int get_main_session_snapshot(ClientId client_id, std::int32_t timeout_ms, MainSessionSnapshot &out);
+
+  /**
+   * Starts an asynchronous in-memory main session snapshot request.
+   * Returns a positive request_id on success, or a negative error code (-1 unavailable, -3 unsupported).
+   */
+  SnapshotRequestId start_main_session_snapshot(ClientId client_id);
+
+  /**
+   * Waits up to timeout_ms milliseconds for request_id (or until canceled). Always consumes request_id.
+   * Returns 0 on success, -1 unavailable/invalid, -2 not authorized, -3 unsupported, -4 timeout, -5 canceled.
+   */
+  int wait_main_session_snapshot(SnapshotRequestId request_id, std::int32_t timeout_ms, MainSessionSnapshot &out);
+
+  /**
+   * Cancels an in-flight snapshot request and wakes any waiter immediately.
+   * Safe to call concurrently with or after wait_main_session_snapshot.
+   */
+  void cancel_main_session_snapshot(SnapshotRequestId request_id);
+
+  /**
+   * Cancels and discards a snapshot request without copying any result (e.g. invalid out buffer).
+   */
+  void discard_main_session_snapshot(SnapshotRequestId request_id);
 
   /**
    * Receives incoming updates and responses to requests from TDLib. May be called from any thread, but must not be

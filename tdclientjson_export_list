@@ -8,8 +8,12 @@ _td_set_log_max_file_size
 _td_set_log_verbosity_level
 _td_set_log_fatal_error_callback
 _td_create_client_id
+_td_create_client_id_with_platform
 _td_send
 _td_receive
 _td_execute
 _td_set_log_message_callback
 _td_get_main_session_snapshot
+_td_start_main_session_snapshot
+_td_wait_main_session_snapshot
+_td_cancel_main_session_snapshot

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "td/telegram/DhConfig.h"
+#include "td/telegram/LoginPlatform.h"
 #include "td/telegram/net/DcId.h"
 #include "td/telegram/net/MtprotoHeader.h"
 #include "td/telegram/net/NetQueryCreator.h"
@@ -790,6 +791,13 @@ class Global final : public ActorContext {
     store_all_files_in_files_directory_ = flag;
   }
 
+  void set_login_platform(LoginPlatform login_platform) {
+    login_platform_ = login_platform;
+  }
+  LoginPlatform get_login_platform() const {
+    return login_platform_;
+  }
+
   void notify_speed_limited(bool is_upload);
 
  private:
@@ -875,6 +883,7 @@ class Global final : public ActorContext {
   int32 slow_net_scheduler_id_ = 0;
 
   std::atomic<bool> store_all_files_in_files_directory_{false};
+  LoginPlatform login_platform_{LoginPlatform::Native};
 
   std::atomic<double> server_time_difference_{0.0};
   std::atomic<bool> server_time_difference_was_updated_{false};

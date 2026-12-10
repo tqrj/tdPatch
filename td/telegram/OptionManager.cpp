@@ -18,6 +18,7 @@
 #include "td/telegram/Global.h"
 #include "td/telegram/JsonValue.h"
 #include "td/telegram/LanguagePackManager.h"
+#include "td/telegram/LoginPlatform.h"
 #include "td/telegram/net/MtprotoHeader.h"
 #include "td/telegram/net/NetQueryDispatcher.h"
 #include "td/telegram/NotificationManager.h"
@@ -810,6 +811,12 @@ void OptionManager::get_option(const string &name, Promise<td_api::object_ptr<td
     case 'i':
       if (!is_bot && name == "ignore_sensitive_content_restrictions") {
         return send_closure_later(td_->config_manager_, &ConfigManager::get_content_settings, wrap_promise());
+      }
+      break;
+    case 'l':
+      if (name == "login_platform") {
+        return promise.set_value(
+            td_api::make_object<td_api::optionValueString>(login_platform_to_string(G()->get_login_platform()).str()));
       }
       break;
     case 'o':

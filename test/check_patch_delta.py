@@ -27,6 +27,8 @@ def delta(*revisions):
             path = line[6:] if line.startswith("+++ b/") else path
         elif line.startswith("--- a/"):
             path = line[6:]
+        elif line.startswith("--- "):
+            continue
         elif line.startswith(("+", "-")):
             changes.setdefault(path, []).append(line)
     return changes
@@ -48,9 +50,28 @@ def main():
     if old_messages[-3:] != moved:
         raise SystemExit("旧限流补丁基线不匹配")
     expected["td/telegram/MessageQueryManager.cpp"] = moved
+
+    # AuthManager 在保留旧导入重放与关闭保护的基础上，透传每 client 不可变 LoginPlatform 给 SendCodeHelper。
+    old_auth = expected["td/telegram/AuthManager.cpp"]
+    split_idx = old_auth.index("+  init_managers_after_authorization();")
+    auth_platform_delta = r"""+  auto r_request = send_code_helper_.request_firebase_sms(token, G()->get_login_platform());
++  if (r_request.is_error()) {
++    return on_query_error(query_id, r_request.move_as_error());
++  }
+-  start_net_query(NetQueryType::RequestFirebaseSms,
+-                  G()->net_query_creator().create_unauth(send_code_helper_.request_firebase_sms(token)));
++  start_net_query(NetQueryType::RequestFirebaseSms, G()->net_query_creator().create_unauth(r_request.move_as_ok()));
+-    send_code_helper_.on_sent_code(std::move(sent_code));
++    auto status = send_code_helper_.on_sent_code(std::move(sent_code), G()->get_login_platform());
++    if (status.is_error()) {
++      return on_current_query_error(std::move(status));
++    }""".splitlines()
+    expected["td/telegram/AuthManager.cpp"] = old_auth[:split_idx] + auth_platform_delta + old_auth[split_idx:]
+
     # TGDirector 专用出口和初始化预设位于旧 Td 参数补丁之前。
     # 固定已审查的增删行，不放宽旧补丁检查，也不从当前工作区动态生成期望。
-    profile_td_delta = r"""+  // TGDirector doesn't consume traffic counters. Preset before manager creation, including on existing databases.
+    profile_td_delta = r"""+  G()->set_login_platform(td_options_.login_platform);
++  // TGDirector doesn't consume traffic counters. Preset before manager creation, including on existing databases.
 +  // Explicit preauthentication setOption requests below can override this preset for the current client.
 +  option_manager_->set_option_boolean("disable_network_statistics", true);
 +
@@ -118,9 +139,422 @@ def main():
 +""".splitlines()
     expected["td/telegram/Td.cpp"] = session_td_delta + profile_td_delta + expected["td/telegram/Td.cpp"]
     expected["td/telegram/Td.h"] = r"""+#include "td/telegram/Client.h"
++#include "td/telegram/LoginPlatform.h"
++    LoginPlatform login_platform = LoginPlatform::Native;
 +  void get_main_session_snapshot(Promise<ClientManager::MainSessionSnapshot> promise);
 +""".splitlines()
+    expected["td/telegram/Global.h"] = r"""+#include "td/telegram/LoginPlatform.h"
++  void set_login_platform(LoginPlatform login_platform) {
++    login_platform_ = login_platform;
++  }
++  LoginPlatform get_login_platform() const {
++    return login_platform_;
++  }
++
++  LoginPlatform login_platform_{LoginPlatform::Native};""".splitlines()
+    expected["td/telegram/LoginPlatform.h"] = r"""+#pragma once
++
++#include "td/utils/common.h"
++#include "td/utils/Slice.h"
++
++namespace td {
++
++enum class LoginPlatform : int32 { Native = 0, Android = 1, Ios = 2 };
++
++inline bool is_valid_login_platform(int32 value) {
++  return value == static_cast<int32>(LoginPlatform::Native) || value == static_cast<int32>(LoginPlatform::Android) ||
++         value == static_cast<int32>(LoginPlatform::Ios);
++}
++
++inline Slice login_platform_to_string(LoginPlatform platform) {
++  switch (platform) {
++    case LoginPlatform::Android:
++      return Slice("android");
++    case LoginPlatform::Ios:
++      return Slice("ios");
++    case LoginPlatform::Native:
++    default:
++      return Slice("native");
++  }
++}
++
++}  // namespace td""".splitlines()
+    expected["td/telegram/MainSessionSnapshotWaiter.h"] = r"""+#pragma once
++
++#include "td/telegram/Client.h"
++
++#include "td/utils/common.h"
++#include "td/utils/FlatHashMap.h"
++#include "td/utils/Promise.h"
++#include "td/utils/Status.h"
++
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdint>
++#include <memory>
++#include <mutex>
++#include <utility>
++#include <vector>
++
++namespace td {
++
++class MainSessionSnapshotWaiter final {
++ public:
++  using Snapshot = ClientManager::MainSessionSnapshot;
++  using RequestId = ClientManager::SnapshotRequestId;
++
++  static constexpr int CODE_OK = 0;
++  static constexpr int CODE_UNAVAILABLE = -1;
++  static constexpr int CODE_NOT_AUTHORIZED = -2;
++  static constexpr int CODE_UNSUPPORTED = -3;
++  static constexpr int CODE_TIMEOUT = -4;
++  static constexpr int CODE_CANCELED = -5;
++
++  static void zero_auth_key(std::array<std::uint8_t, 256> &auth_key) {
++    volatile std::uint8_t *p = auth_key.data();
++    for (std::size_t i = 0; i < auth_key.size(); i++) {
++      p[i] = 0;
++    }
++  }
++
++  static void clear_snapshot_result(Result<Snapshot> &r_snapshot) {
++    if (r_snapshot.is_ok()) {
++      zero_auth_key(r_snapshot.ok_ref().auth_key);
++    }
++  }
++
++  std::pair<RequestId, Promise<Snapshot>> create_request() {
++    auto state = std::make_shared<State>();
++    RequestId request_id = 0;
++    {
++      std::lock_guard<std::mutex> lock(registry_mutex_);
++      request_id = next_request_id_++;
++      requests_.emplace(request_id, state);
++    }
++    auto scrubbed_counter = scrubbed_late_keys_;
++    auto promise = PromiseCreator::lambda([state, scrubbed_counter](Result<Snapshot> r_snapshot) mutable {
++      {
++        std::lock_guard<std::mutex> lock(state->mutex);
++        if (state->abandoned || state->canceled) {
++          if (r_snapshot.is_ok()) {
++            clear_snapshot_result(r_snapshot);
++            scrubbed_counter->fetch_add(1, std::memory_order_relaxed);
++          }
++          state->ready = true;
++          state->cv.notify_all();
++          return;
++        }
++        state->result = std::move(r_snapshot);
++        state->ready = true;
++      }
++      state->cv.notify_all();
++    });
++    return {request_id, std::move(promise)};
++  }
++
++  int wait(RequestId request_id, std::int32_t timeout_ms, Snapshot &out) {
++    out.main_dc_id = 0;
++    out.is_test_dc = false;
++    out.my_id = 0;
++    zero_auth_key(out.auth_key);
++
++    if (request_id <= 0) {
++      return CODE_UNAVAILABLE;
++    }
++
++    std::shared_ptr<State> state;
++    {
++      std::lock_guard<std::mutex> lock(registry_mutex_);
++      auto it = requests_.find(request_id);
++      if (it == requests_.end()) {
++        return CODE_UNAVAILABLE;
++      }
++      state = it->second;
++    }
++
++    int code = CODE_UNAVAILABLE;
++    bool claimed = false;
++    {
++      std::unique_lock<std::mutex> lock(state->mutex);
++      if (state->wait_claimed) {
++        return CODE_UNAVAILABLE;
++      }
++      state->wait_claimed = true;
++      claimed = true;
++
++      if (!state->ready && !state->canceled && timeout_ms > 0) {
++        state->cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
++                           [&] { return state->ready || state->canceled; });
++      }
++
++      if (state->canceled) {
++        state->abandoned = true;
++        if (state->result.is_ok()) {
++          clear_snapshot_result(state->result);
++          scrubbed_late_keys_->fetch_add(1, std::memory_order_relaxed);
++        }
++        code = CODE_CANCELED;
++      } else if (!state->ready) {
++        state->abandoned = true;
++        code = CODE_TIMEOUT;
++      } else {
++        auto r_snapshot = std::move(state->result);
++        clear_snapshot_result(state->result);
++        if (r_snapshot.is_error()) {
++          code = r_snapshot.error().code() == 401 ? CODE_NOT_AUTHORIZED : CODE_UNAVAILABLE;
++        } else {
++          out = r_snapshot.move_as_ok();
++          clear_snapshot_result(r_snapshot);
++          code = CODE_OK;
++        }
++      }
++    }
++
++    if (claimed) {
++      std::lock_guard<std::mutex> lock(registry_mutex_);
++      requests_.erase(request_id);
++    }
++    return code;
++  }
++
++  void cancel(RequestId request_id) {
++    if (request_id <= 0) {
++      return;
++    }
++    std::shared_ptr<State> state;
++    {
++      std::lock_guard<std::mutex> lock(registry_mutex_);
++      auto it = requests_.find(request_id);
++      if (it == requests_.end()) {
++        return;
++      }
++      state = it->second;
++    }
++    {
++      std::lock_guard<std::mutex> lock(state->mutex);
++      state->canceled = true;
++      state->abandoned = true;
++      if (state->result.is_ok()) {
++        clear_snapshot_result(state->result);
++        scrubbed_late_keys_->fetch_add(1, std::memory_order_relaxed);
++      }
++    }
++    state->cv.notify_all();
++  }
++
++  void cancel_and_discard(RequestId request_id) {
++    if (request_id <= 0) {
++      return;
++    }
++    std::shared_ptr<State> state;
++    {
++      std::lock_guard<std::mutex> lock(registry_mutex_);
++      auto it = requests_.find(request_id);
++      if (it == requests_.end()) {
++        return;
++      }
++      state = std::move(it->second);
++      requests_.erase(it);
++    }
++    {
++      std::lock_guard<std::mutex> lock(state->mutex);
++      state->canceled = true;
++      state->abandoned = true;
++      if (state->result.is_ok()) {
++        clear_snapshot_result(state->result);
++        scrubbed_late_keys_->fetch_add(1, std::memory_order_relaxed);
++      }
++    }
++    state->cv.notify_all();
++  }
++
++  void cancel_all() {
++    std::vector<std::shared_ptr<State>> pending;
++    {
++      std::lock_guard<std::mutex> lock(registry_mutex_);
++      pending.reserve(requests_.size());
++      for (auto &it : requests_) {
++        pending.push_back(std::move(it.second));
++      }
++      requests_.clear();
++    }
++    for (auto &state : pending) {
++      {
++        std::lock_guard<std::mutex> lock(state->mutex);
++        state->canceled = true;
++        state->abandoned = true;
++        if (state->result.is_ok()) {
++          clear_snapshot_result(state->result);
++          scrubbed_late_keys_->fetch_add(1, std::memory_order_relaxed);
++        }
++      }
++      state->cv.notify_all();
++    }
++  }
++
++  std::size_t pending_count() const {
++    std::lock_guard<std::mutex> lock(registry_mutex_);
++    return requests_.size();
++  }
++
++  std::size_t scrubbed_key_count() const {
++    return scrubbed_late_keys_->load(std::memory_order_relaxed);
++  }
++
++ private:
++  struct State {
++    std::mutex mutex;
++    std::condition_variable cv;
++    bool ready = false;
++    bool canceled = false;
++    bool abandoned = false;
++    bool wait_claimed = false;
++    Result<Snapshot> result;
++  };
++
++  mutable std::mutex registry_mutex_;
++  RequestId next_request_id_ = 1;
++  FlatHashMap<RequestId, std::shared_ptr<State>> requests_;
++  std::shared_ptr<std::atomic<std::size_t>> scrubbed_late_keys_ = std::make_shared<std::atomic<std::size_t>>(0);
++};
++
++}  // namespace td""".splitlines()
+    expected["td/telegram/OptionManager.cpp"] = r"""+#include "td/telegram/LoginPlatform.h"
++    case 'l':
++      if (name == "login_platform") {
++        return promise.set_value(
++            td_api::make_object<td_api::optionValueString>(login_platform_to_string(G()->get_login_platform()).str()));
++      }
++      break;""".splitlines()
+    expected["td/telegram/PhoneNumberManager.cpp"] = r"""-  send_code_helper_.on_sent_code(std::move(sent_code));
++  TRY_STATUS_PROMISE(promise, send_code_helper_.on_sent_code(std::move(sent_code), G()->get_login_platform()));
+-  td_->create_handler<RequestFirebaseSmsQuery>(std::move(promise))->send(send_code_helper_.request_firebase_sms(token));
++  TRY_RESULT_PROMISE(promise, request, send_code_helper_.request_firebase_sms(token, G()->get_login_platform()));
++  td_->create_handler<RequestFirebaseSmsQuery>(std::move(promise))->send(std::move(request));""".splitlines()
+    expected["td/telegram/SendCodeHelper.h"] = r"""+#include "td/telegram/LoginPlatform.h"
+-  void on_sent_code(telegram_api::object_ptr<telegram_api::auth_sentCode> sent_code);
++  Status on_sent_code(telegram_api::object_ptr<telegram_api::auth_sentCode> sent_code,
++                      LoginPlatform login_platform = LoginPlatform::Native);
+-  telegram_api::auth_requestFirebaseSms request_firebase_sms(const string &token);
++  Result<telegram_api::auth_requestFirebaseSms> request_firebase_sms(
++      const string &token, LoginPlatform login_platform = LoginPlatform::Native);
+-  static AuthenticationCodeInfo get_sent_authentication_code_info(
+-      tl_object_ptr<telegram_api::auth_SentCodeType> &&sent_code_type_ptr);
++  static Result<AuthenticationCodeInfo> get_sent_authentication_code_info(
++      tl_object_ptr<telegram_api::auth_SentCodeType> &&sent_code_type_ptr, LoginPlatform login_platform);""".splitlines()
+    expected["td/telegram/SendCodeHelper.cpp"] = r"""-void SendCodeHelper::on_sent_code(telegram_api::object_ptr<telegram_api::auth_sentCode> sent_code) {
++Status SendCodeHelper::on_sent_code(telegram_api::object_ptr<telegram_api::auth_sentCode> sent_code,
++                                    LoginPlatform login_platform) {
++  TRY_RESULT(sent_code_info, get_sent_authentication_code_info(std::move(sent_code->type_), login_platform));
+-  sent_code_info_ = get_sent_authentication_code_info(std::move(sent_code->type_));
++  sent_code_info_ = std::move(sent_code_info);
++  return Status::OK();
+-telegram_api::auth_requestFirebaseSms SendCodeHelper::request_firebase_sms(const string &token) {
++Result<telegram_api::auth_requestFirebaseSms> SendCodeHelper::request_firebase_sms(const string &token,
++                                                                                   LoginPlatform login_platform) {
++  switch (login_platform) {
++    case LoginPlatform::Android:
++      if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet) {
++        safety_net_token = token;
++      } else if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity) {
++        play_integrity_token = token;
++      } else {
++        return Status::Error(400, "Firebase SMS challenge is not active for Android");
++      }
++      break;
++    case LoginPlatform::Ios:
++      if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseIos) {
++        ios_push_secret = token;
++      } else {
++        return Status::Error(400, "Firebase SMS challenge is not active for iOS");
++      }
++      break;
++    case LoginPlatform::Native:
++    default:
+-  if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet) {
+-    safety_net_token = token;
+-  } else if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity) {
+-    play_integrity_token = token;
+-  }
++      if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet) {
++        safety_net_token = token;
++      } else if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity) {
++        play_integrity_token = token;
++      }
+-  if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseIos) {
+-    ios_push_secret = token;
+-  }
++      if (sent_code_info_.type == AuthenticationCodeInfo::Type::FirebaseIos) {
++        ios_push_secret = token;
++      }
++      break;
++  }
+-SendCodeHelper::AuthenticationCodeInfo SendCodeHelper::get_sent_authentication_code_info(
+-    tl_object_ptr<telegram_api::auth_SentCodeType> &&sent_code_type_ptr) {
++Result<SendCodeHelper::AuthenticationCodeInfo> SendCodeHelper::get_sent_authentication_code_info(
++    tl_object_ptr<telegram_api::auth_SentCodeType> &&sent_code_type_ptr, LoginPlatform login_platform) {
++      switch (login_platform) {
++        case LoginPlatform::Android:
++          if (!code_type->nonce_.empty()) {
++            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet, code_type->length_,
++                                          code_type->nonce_.as_slice().str()};
++          }
++          if (!code_type->play_integrity_nonce_.empty()) {
++            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity,
++                                          code_type->length_, code_type->play_integrity_nonce_.as_slice().str(), 0,
++                                          code_type->play_integrity_project_id_};
++          }
++          return Status::Error(400, "Unsupported Firebase authentication challenge for Android");
++        case LoginPlatform::Ios:
++          if (!code_type->receipt_.empty()) {
++            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseIos, code_type->length_,
++                                          std::move(code_type->receipt_), code_type->push_timeout_};
++          }
++          return Status::Error(400, "Unsupported Firebase authentication challenge for iOS");
++        case LoginPlatform::Native:
++        default:
+-      if (!code_type->nonce_.empty()) {
+-        return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet, code_type->length_,
+-                                      code_type->nonce_.as_slice().str()};
+-      }
+-      if (!code_type->play_integrity_nonce_.empty()) {
+-        return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity, code_type->length_,
+-                                      code_type->play_integrity_nonce_.as_slice().str(), 0,
+-                                      code_type->play_integrity_project_id_};
+-      }
++          if (!code_type->nonce_.empty()) {
++            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidSafetyNet, code_type->length_,
++                                          code_type->nonce_.as_slice().str()};
++          }
++          if (!code_type->play_integrity_nonce_.empty()) {
++            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseAndroidPlayIntegrity,
++                                          code_type->length_, code_type->play_integrity_nonce_.as_slice().str(), 0,
++                                          code_type->play_integrity_project_id_};
++          }
+-      if (!code_type->receipt_.empty()) {
+-        return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseIos, code_type->length_,
+-                                      std::move(code_type->receipt_), code_type->push_timeout_};
+-      }
++          if (!code_type->receipt_.empty()) {
++            return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::FirebaseIos, code_type->length_,
++                                          std::move(code_type->receipt_), code_type->push_timeout_};
++          }
+-      return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::Sms, code_type->length_, ""};
++          return AuthenticationCodeInfo{AuthenticationCodeInfo::Type::Sms, code_type->length_, ""};
++      }""".splitlines()
     expected["td/telegram/Client.h"] = r"""+#include <array>
++  /**
++   * Explicit immutable per-client login platform.
++   */
++  enum class LoginPlatform : std::int32_t { Native = 0, Android = 1, Ios = 2 };
++
++  /**
++   * Returns an opaque identifier of a new TDLib instance bound to an explicit immutable login platform.
++   * Returns 0 if login_platform is invalid.
++   */
++  ClientId create_client_id(LoginPlatform login_platform);
++
 +  /**
 +   * In-memory snapshot of a client's active main authorized session.
 +   */
@@ -132,17 +566,107 @@ def main():
 +  };
 +
 +  /**
++   * Request identifier for a bounded/cancellable main session snapshot operation.
++   */
++  using SnapshotRequestId = std::int64_t;
++
++  /**
 +   * Synchronously reads an in-memory snapshot of the client's active main authorized session without touching td.binlog.
-+   * Returns 0 on success, -1 if client_id is invalid/inactive/closed, -2 if not authorized, -3 if unsupported.
++   * Bounded by a default timeout (30000 ms).
++   * Returns 0 on success, -1 if client_id is invalid/inactive/closed, -2 if not authorized, -3 if unsupported,
++   * -4 on timeout, -5 if canceled.
 +   */
 +  int get_main_session_snapshot(ClientId client_id, MainSessionSnapshot &out);
++
++  /**
++   * Synchronously reads an in-memory snapshot bounded by timeout_ms milliseconds.
++   */
++  int get_main_session_snapshot(ClientId client_id, std::int32_t timeout_ms, MainSessionSnapshot &out);
++
++  /**
++   * Starts an asynchronous in-memory main session snapshot request.
++   * Returns a positive request_id on success, or a negative error code (-1 unavailable, -3 unsupported).
++   */
++  SnapshotRequestId start_main_session_snapshot(ClientId client_id);
++
++  /**
++   * Waits up to timeout_ms milliseconds for request_id (or until canceled). Always consumes request_id.
++   * Returns 0 on success, -1 unavailable/invalid, -2 not authorized, -3 unsupported, -4 timeout, -5 canceled.
++   */
++  int wait_main_session_snapshot(SnapshotRequestId request_id, std::int32_t timeout_ms, MainSessionSnapshot &out);
++
++  /**
++   * Cancels an in-flight snapshot request and wakes any waiter immediately.
++   * Safe to call concurrently with or after wait_main_session_snapshot.
++   */
++  void cancel_main_session_snapshot(SnapshotRequestId request_id);
++
++  /**
++   * Cancels and discards a snapshot request without copying any result (e.g. invalid out buffer).
++   */
++  void discard_main_session_snapshot(SnapshotRequestId request_id);
 +""".splitlines()
-    expected["td/telegram/Client.cpp"] = r"""+#include "td/utils/Promise.h"
+    expected["td/telegram/Client.cpp"] = r"""+#include "td/telegram/LoginPlatform.h"
++#include "td/telegram/MainSessionSnapshotWaiter.h"
++#include "td/utils/Promise.h"
 +#include <condition_variable>
-+  int get_main_session_snapshot(ClientId client_id, ClientManager::MainSessionSnapshot &out) {
++static bool to_internal_login_platform(ClientManager::LoginPlatform platform, LoginPlatform &out) {
++  auto raw = static_cast<int32>(platform);
++  if (!is_valid_login_platform(raw)) {
++    return false;
++  }
++  out = static_cast<LoginPlatform>(raw);
++  return true;
++}
++
++    return create_client_id(ClientManager::LoginPlatform::Native);
++  }
++
++  ClientId create_client_id(ClientManager::LoginPlatform login_platform) {
++    ::td::LoginPlatform internal_platform;
++    if (!to_internal_login_platform(login_platform, internal_platform)) {
++      return 0;
++    }
+-    pending_clients_.insert(client_id);
++    pending_clients_.emplace(client_id, internal_platform);
+-    if (pending_clients_.erase(client_id) != 0) {
++    auto pending_it = pending_clients_.find(client_id);
++    if (pending_it != pending_clients_.end()) {
++      auto login_platform = pending_it->second;
++      pending_clients_.erase(pending_it);
+-      tds_[client_id] =
+-          concurrent_scheduler_->create_actor_unsafe<Td>(0, "Td", receiver_.create_callback(client_id), options_);
++      auto td_options = options_;
++      td_options.login_platform = login_platform;
++      tds_[client_id] = concurrent_scheduler_->create_actor_unsafe<Td>(0, "Td", receiver_.create_callback(client_id),
++                                                                       std::move(td_options));
++  int get_main_session_snapshot(ClientId client_id, std::int32_t timeout_ms, ClientManager::MainSessionSnapshot &out) {
 +    return -3;
 +  }
 +
++  ClientManager::SnapshotRequestId start_main_session_snapshot(ClientId client_id) {
++    return -3;
++  }
++
++  int wait_main_session_snapshot(ClientManager::SnapshotRequestId request_id, std::int32_t timeout_ms,
++                                 ClientManager::MainSessionSnapshot &out) {
++    return -3;
++  }
++
++  void cancel_main_session_snapshot(ClientManager::SnapshotRequestId request_id) {
++  }
++
++  void discard_main_session_snapshot(ClientManager::SnapshotRequestId request_id) {
++  }
++
+-  FlatHashSet<int32> pending_clients_;
++  FlatHashMap<int32, ::td::LoginPlatform> pending_clients_;
+-  void create(int32 td_id, unique_ptr<TdCallback> callback) {
++  void create(int32 td_id, unique_ptr<TdCallback> callback, LoginPlatform login_platform) {
+-    td = create_actor<Td>("Td", std::move(callback), options_);
++    auto options = options_;
++    options.login_platform = login_platform;
++    td = create_actor<Td>("Td", std::move(callback), std::move(options));
 +  void get_main_session_snapshot(ClientManager::ClientId client_id,
 +                                 Promise<ClientManager::MainSessionSnapshot> promise) {
 +    auto it = tds_.find(client_id);
@@ -152,57 +676,126 @@ def main():
 +    send_closure(it->second, &Td::get_main_session_snapshot, std::move(promise));
 +  }
 +
-+  Result<ClientManager::MainSessionSnapshot> get_main_session_snapshot(ClientManager::ClientId client_id) {
-+    struct WaitState {
-+      std::mutex mutex;
-+      std::condition_variable cv;
-+      bool ready = false;
-+      Result<ClientManager::MainSessionSnapshot> result;
-+    };
-+    auto state = std::make_shared<WaitState>();
-+    auto promise = PromiseCreator::lambda([state](Result<ClientManager::MainSessionSnapshot> r_snapshot) {
-+      {
-+        std::lock_guard<std::mutex> lock(state->mutex);
-+        state->result = std::move(r_snapshot);
-+        state->ready = true;
-+      }
-+      state->cv.notify_one();
-+    });
-+    {
-+      auto guard = concurrent_scheduler_->get_send_guard();
-+      send_closure(multi_td_, &MultiTd::get_main_session_snapshot, client_id, std::move(promise));
-+    }
-+    std::unique_lock<std::mutex> lock(state->mutex);
-+    state->cv.wait(lock, [&] { return state->ready; });
-+    return std::move(state->result);
+-  void create(int32 td_id, unique_ptr<TdCallback> callback) {
++  void create(int32 td_id, unique_ptr<TdCallback> callback, LoginPlatform login_platform = LoginPlatform::Native) {
+-    send_closure(multi_td_, &MultiTd::create, td_id, std::move(callback));
++    send_closure(multi_td_, &MultiTd::create, td_id, std::move(callback), login_platform);
++  void start_main_session_snapshot(ClientManager::ClientId client_id,
++                                   Promise<ClientManager::MainSessionSnapshot> promise) {
++    auto guard = concurrent_scheduler_->get_send_guard();
++    send_closure(multi_td_, &MultiTd::get_main_session_snapshot, client_id, std::move(promise));
 +  }
 +
-+  int get_main_session_snapshot(ClientId client_id, ClientManager::MainSessionSnapshot &out) {
++    return create_client_id(ClientManager::LoginPlatform::Native);
++  }
++
++  ClientId create_client_id(ClientManager::LoginPlatform login_platform) {
++    ::td::LoginPlatform internal_platform;
++    if (!to_internal_login_platform(login_platform, internal_platform)) {
++      return 0;
++    }
+-      impls_[client_id];  // create empty MultiImplInfo
++      impls_[client_id].login_platform = internal_platform;
+-        it->second.impl->create(client_id, receiver_.create_callback(client_id));
++        it->second.impl->create(client_id, receiver_.create_callback(client_id), it->second.login_platform);
++  ClientManager::SnapshotRequestId start_main_session_snapshot(ClientId client_id) {
 +    if (ExitGuard::is_exited() || !MultiImpl::is_valid_client_id(client_id)) {
-+      return -1;
++      return MainSessionSnapshotWaiter::CODE_UNAVAILABLE;
 +    }
 +    std::shared_ptr<MultiImpl> impl;
 +    {
 +      auto lock = impls_mutex_.lock_read();
 +      auto it = impls_.find(client_id);
 +      if (it == impls_.end() || it->second.is_closed || it->second.impl == nullptr) {
-+        return -1;
++        return MainSessionSnapshotWaiter::CODE_UNAVAILABLE;
 +      }
 +      impl = it->second.impl;
 +    }
-+    auto r_snapshot = impl->get_main_session_snapshot(client_id);
-+    if (r_snapshot.is_error()) {
-+      return r_snapshot.error().code() == 401 ? -2 : -1;
-+    }
-+    out = r_snapshot.move_as_ok();
-+    return 0;
++    auto req = snapshot_waiter_.create_request();
++    impl->start_main_session_snapshot(client_id, std::move(req.second));
++    return req.first;
 +  }
 +
++  int wait_main_session_snapshot(ClientManager::SnapshotRequestId request_id, std::int32_t timeout_ms,
++                                 ClientManager::MainSessionSnapshot &out) {
++    return snapshot_waiter_.wait(request_id, timeout_ms, out);
++  }
++
++  void cancel_main_session_snapshot(ClientManager::SnapshotRequestId request_id) {
++    snapshot_waiter_.cancel(request_id);
++  }
++
++  void discard_main_session_snapshot(ClientManager::SnapshotRequestId request_id) {
++    snapshot_waiter_.cancel_and_discard(request_id);
++  }
++
++  int get_main_session_snapshot(ClientId client_id, std::int32_t timeout_ms, ClientManager::MainSessionSnapshot &out) {
++    auto request_id = start_main_session_snapshot(client_id);
++    if (request_id <= 0) {
++      out.main_dc_id = 0;
++      out.is_test_dc = false;
++      out.my_id = 0;
++      MainSessionSnapshotWaiter::zero_auth_key(out.auth_key);
++      return static_cast<int>(request_id);
++    }
++    return wait_main_session_snapshot(request_id, timeout_ms, out);
++  }
++
++    snapshot_waiter_.cancel_all();
++    ::td::LoginPlatform login_platform = ::td::LoginPlatform::Native;
++  MainSessionSnapshotWaiter snapshot_waiter_;
++ClientManager::ClientId ClientManager::create_client_id(LoginPlatform login_platform) {
++  return impl_->create_client_id(login_platform);
++}
++
 +int ClientManager::get_main_session_snapshot(ClientId client_id, MainSessionSnapshot &out) {
-+  return impl_->get_main_session_snapshot(client_id, out);
++  static constexpr std::int32_t DEFAULT_MAIN_SESSION_SNAPSHOT_TIMEOUT_MS = 30000;
++  return impl_->get_main_session_snapshot(client_id, DEFAULT_MAIN_SESSION_SNAPSHOT_TIMEOUT_MS, out);
++}
++
++int ClientManager::get_main_session_snapshot(ClientId client_id, std::int32_t timeout_ms, MainSessionSnapshot &out) {
++  return impl_->get_main_session_snapshot(client_id, timeout_ms, out);
++}
++
++ClientManager::SnapshotRequestId ClientManager::start_main_session_snapshot(ClientId client_id) {
++  return impl_->start_main_session_snapshot(client_id);
++}
++
++int ClientManager::wait_main_session_snapshot(SnapshotRequestId request_id, std::int32_t timeout_ms,
++                                              MainSessionSnapshot &out) {
++  return impl_->wait_main_session_snapshot(request_id, timeout_ms, out);
++}
++
++void ClientManager::cancel_main_session_snapshot(SnapshotRequestId request_id) {
++  impl_->cancel_main_session_snapshot(request_id);
++}
++
++void ClientManager::discard_main_session_snapshot(SnapshotRequestId request_id) {
++  impl_->discard_main_session_snapshot(request_id);
++}
++""".splitlines()
+    expected["td/telegram/ClientJson.h"] = r"""+int json_create_client_id_with_platform(ClientManager::LoginPlatform login_platform);
++""".splitlines()
+    expected["td/telegram/ClientJson.cpp"] = r"""+int json_create_client_id_with_platform(ClientManager::LoginPlatform login_platform) {
++  return static_cast<int>(get_manager()->create_client_id(login_platform));
 +}
 +""".splitlines()
     expected["td/telegram/td_json_client.h"] = r"""+#include <stdint.h>
++
++/**
++ * Explicit immutable per-client login platform values for td_create_client_id_with_platform.
++ */
++enum {
++  TD_LOGIN_PLATFORM_NATIVE = 0,
++  TD_LOGIN_PLATFORM_ANDROID = 1,
++  TD_LOGIN_PLATFORM_IOS = 2
++};
++
++/**
++ * Returns an opaque identifier of a new TDLib instance bound to an explicit immutable login platform.
++ * Returns 0 if platform is not one of TD_LOGIN_PLATFORM_NATIVE, TD_LOGIN_PLATFORM_ANDROID, or TD_LOGIN_PLATFORM_IOS.
++ */
++TDJSON_EXPORT int td_create_client_id_with_platform(int platform);
 +
 +/**
 + * In-memory snapshot of a client's active main authorized session.
@@ -215,30 +808,114 @@ def main():
 +} td_main_session_snapshot;
 +
 +/**
++ * Status codes returned by main session snapshot functions.
++ */
++enum {
++  TD_MAIN_SESSION_SNAPSHOT_OK = 0,
++  TD_MAIN_SESSION_SNAPSHOT_UNAVAILABLE = -1,
++  TD_MAIN_SESSION_SNAPSHOT_NOT_AUTHORIZED = -2,
++  TD_MAIN_SESSION_SNAPSHOT_UNSUPPORTED = -3,
++  TD_MAIN_SESSION_SNAPSHOT_TIMEOUT = -4,
++  TD_MAIN_SESSION_SNAPSHOT_CANCELED = -5
++};
++
++/**
 + * Synchronously reads an in-memory snapshot of the client's active main authorized session without touching td.binlog.
-+ * Returns 0 on success, -1 if client_id/out is invalid or client is inactive/closed, -2 if not authorized, -3 if unsupported.
++ * Bounded by a default timeout (30000 ms).
++ * Returns 0 on success, -1 if client_id/out is invalid or client is inactive/closed, -2 if not authorized,
++ * -3 if unsupported, -4 on timeout, -5 if canceled.
 + */
 +TDJSON_EXPORT int td_get_main_session_snapshot(int client_id, td_main_session_snapshot *out);
++
++/**
++ * Starts an asynchronous in-memory main session snapshot request for client_id.
++ * Returns a positive request_id on success, or a negative TD_MAIN_SESSION_SNAPSHOT_* error code immediately.
++ */
++TDJSON_EXPORT int64_t td_start_main_session_snapshot(int client_id);
++
++/**
++ * Waits up to timeout_ms milliseconds for a snapshot request started by td_start_main_session_snapshot.
++ * Can be woken early by td_cancel_main_session_snapshot from another thread.
++ * Always consumes request_id before returning.
++ * Returns TD_MAIN_SESSION_SNAPSHOT_OK (0) on success or a negative TD_MAIN_SESSION_SNAPSHOT_* error code.
++ */
++TDJSON_EXPORT int td_wait_main_session_snapshot(int64_t request_id, int32_t timeout_ms,
++                                                td_main_session_snapshot *out);
++
++/**
++ * Cancels an in-flight snapshot request started by td_start_main_session_snapshot and wakes any waiter immediately.
++ * Safe to call concurrently with or after td_wait_main_session_snapshot.
++ */
++TDJSON_EXPORT void td_cancel_main_session_snapshot(int64_t request_id);
 +""".splitlines()
     expected["td/telegram/td_json_client.cpp"] = r"""+#include <cstring>
 +
++int td_create_client_id_with_platform(int platform) {
++  switch (platform) {
++    case TD_LOGIN_PLATFORM_NATIVE:
++      return td::json_create_client_id_with_platform(td::ClientManager::LoginPlatform::Native);
++    case TD_LOGIN_PLATFORM_ANDROID:
++      return td::json_create_client_id_with_platform(td::ClientManager::LoginPlatform::Android);
++    case TD_LOGIN_PLATFORM_IOS:
++      return td::json_create_client_id_with_platform(td::ClientManager::LoginPlatform::Ios);
++    default:
++      return 0;
++  }
++}
++
++
++static void zero_snapshot_auth_key(std::array<std::uint8_t, 256> &auth_key) {
++  volatile std::uint8_t *p = auth_key.data();
++  for (std::size_t i = 0; i < auth_key.size(); i++) {
++    p[i] = 0;
++  }
++}
 +
 +int td_get_main_session_snapshot(int client_id, td_main_session_snapshot *out) {
 +  if (out == nullptr) {
-+    return -1;
++    return TD_MAIN_SESSION_SNAPSHOT_UNAVAILABLE;
 +  }
 +  std::memset(out, 0, sizeof(*out));
 +  td::ClientManager::MainSessionSnapshot snapshot;
 +  int code = td::ClientManager::get_manager_singleton()->get_main_session_snapshot(client_id, snapshot);
 +  if (code != 0) {
++    zero_snapshot_auth_key(snapshot.auth_key);
 +    return code;
 +  }
 +  out->main_dc_id = snapshot.main_dc_id;
 +  out->is_test_dc = snapshot.is_test_dc ? 1 : 0;
 +  out->my_id = snapshot.my_id;
 +  std::memcpy(out->auth_key, snapshot.auth_key.data(), sizeof(out->auth_key));
-+  std::memset(snapshot.auth_key.data(), 0, snapshot.auth_key.size());
-+  return 0;
++  zero_snapshot_auth_key(snapshot.auth_key);
++  return TD_MAIN_SESSION_SNAPSHOT_OK;
++}
++
++int64_t td_start_main_session_snapshot(int client_id) {
++  return td::ClientManager::get_manager_singleton()->start_main_session_snapshot(client_id);
++}
++
++int td_wait_main_session_snapshot(int64_t request_id, int32_t timeout_ms, td_main_session_snapshot *out) {
++  if (out == nullptr) {
++    td::ClientManager::get_manager_singleton()->discard_main_session_snapshot(request_id);
++    return TD_MAIN_SESSION_SNAPSHOT_UNAVAILABLE;
++  }
++  std::memset(out, 0, sizeof(*out));
++  td::ClientManager::MainSessionSnapshot snapshot;
++  int code = td::ClientManager::get_manager_singleton()->wait_main_session_snapshot(request_id, timeout_ms, snapshot);
++  if (code != 0) {
++    zero_snapshot_auth_key(snapshot.auth_key);
++    return code;
++  }
++  out->main_dc_id = snapshot.main_dc_id;
++  out->is_test_dc = snapshot.is_test_dc ? 1 : 0;
++  out->my_id = snapshot.my_id;
++  std::memcpy(out->auth_key, snapshot.auth_key.data(), sizeof(out->auth_key));
++  zero_snapshot_auth_key(snapshot.auth_key);
++  return TD_MAIN_SESSION_SNAPSHOT_OK;
++}
++
++void td_cancel_main_session_snapshot(int64_t request_id) {
++  td::ClientManager::get_manager_singleton()->cancel_main_session_snapshot(request_id);
 +}""".splitlines()
     actual = delta(UPSTREAM)
     failures = []
@@ -247,7 +924,7 @@ def main():
             failures.append(path)
     if failures:
         raise SystemExit("魔改补丁差异发生变化，请逐项复核：\n" + "\n".join(failures))
-    print(f"PASS: {len(expected)} 个生产文件的自有补丁增删行与已审查预期一致（含限流迁移及 TGDirector 优化）。")
+    print(f"PASS: {len(expected)} 个生产文件的自有补丁增删行与已审查预期一致（含限流迁移、TGDirector 优化及多平台可控生命周期）。")
     print("PASS: MessagesManager 与上游一致，未复活已删除的 Archive 重算。")
 
 
