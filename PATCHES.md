@@ -102,6 +102,15 @@ Standards / Spec 独立审查均无发现。全量 CTest 重跑通过（两个�
 `test-tdutils -f +AtomicRead_simple2` 单独运行 20 轮也失败 3 次，证明该不稳定测试不依赖本轮
 TDLib 改动。本轮不修改该并发实现，也不把一次全量通过当作已修复此问题。
 
+## 移动推送设备注册节流与错误收敛（DeviceTokenManager）
+
+- `DeviceTokenManager` 在 `binlog_pmc` 中伴随 `device_token<type>` 额外记录最近成功同步时间戳 `device_token_sync_time<type>`（unix 秒，不改变 `TokenInfo` 二进制序列化格式）：
+  - `start_up()` 仅在缺失时间戳或距上次成功同步 `>= 86400s`（24 小时）时才将 `Sync` 转为 `Reregister` 自动重注册，避免短时空闲下线重连高频重发 `account.registerDevice`；`auth.resetAuthorizations` 触发的 `reregister_device()` 仍立即生效。
+  - `register_device()` 命中相同 token 且处于 `Sync` 时：未满 24h 本地幂等返回 `pushReceiverId`；已满 24h 直接转入 `Reregister` 复用既有 `encryption_key` 续注册。
+  - 首次 `Register` 失败后改为本地清理 `device_token<type>` 与同步时间，**不再**转为 `Unregister` 发出 `account.unregisterDevice`（避免冻结或瞬态失败误删服务端既有绑定）。
+  - `Reregister` 失败分类收敛：`400 TOKEN_*` 或服务端返回 `false` 时本地清理并停止（不发 `unregisterDevice`）；`406 FROZEN_*` / `401` / `403` / 其他 `400` 等永久错误立即停止本轮重试（消除 `clamp(0, 1, 3600)` 每秒死循环）；瞬态错误按 `60s / 120s / 240s` 有界指数退避且本轮最多重试 3 次。
+- `test/patch_device_token.cpp` 纳入 `test-patches`，离线覆盖 24h 节流规则、错误分类及 Android FCM / iOS APNS 24h 内重开短路回归。
+
 ## 本地验收
 
 ```sh

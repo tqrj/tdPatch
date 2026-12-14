@@ -24,6 +24,9 @@ namespace td {
 
 class DeviceTokenManager final : public NetQueryCallback {
  public:
+  static constexpr int64 REREGISTER_INTERVAL = 86400;
+  static constexpr int32 MAX_REREGISTER_RETRIES = 3;
+
   explicit DeviceTokenManager(ActorShared<> parent) : parent_(std::move(parent)) {
   }
   void register_device(tl_object_ptr<td_api::DeviceToken> device_token_ptr, const vector<UserId> &other_user_ids,
@@ -32,6 +35,11 @@ class DeviceTokenManager final : public NetQueryCallback {
   void reregister_device();
 
   vector<std::pair<int64, Slice>> get_encryption_keys() const;
+
+  static string get_sync_time_database_key(int32 token_type);
+  static bool should_reregister_on_startup(int64 sync_time, int64 now);
+  static bool is_invalid_token_error(const Status &error);
+  static bool is_permanent_register_error(const Status &error);
 
  private:
   ActorShared<> parent_;
@@ -61,6 +69,8 @@ class DeviceTokenManager final : public NetQueryCallback {
     bool encrypt = false;
     string encryption_key;
     int64 encryption_key_id = 0;
+    int64 sync_time = 0;
+    int32 reregister_retry_count = 0;
     Promise<td_api::object_ptr<td_api::pushReceiverId>> promise;
 
     template <class StorerT>

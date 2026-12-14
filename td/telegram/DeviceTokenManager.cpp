@@ -24,6 +24,7 @@
 #include "td/utils/JsonBuilder.h"
 #include "td/utils/logging.h"
 #include "td/utils/misc.h"
+#include "td/utils/port/Clocks.h"
 #include "td/utils/Random.h"
 #include "td/utils/SliceBuilder.h"
 #include "td/utils/tl_helpers.h"
@@ -260,15 +261,32 @@ void DeviceTokenManager::register_device(tl_object_ptr<td_api::DeviceToken> devi
     }
 
     info.state = TokenInfo::State::Unregister;
+    info.sync_time = 0;
+    info.reregister_retry_count = 0;
   } else {
-    if ((info.state == TokenInfo::State::Reregister || info.state == TokenInfo::State::Sync) && info.token == token &&
-        info.other_user_ids == input_user_ids && info.is_app_sandbox == is_app_sandbox && encrypt == info.encrypt) {
-      int64 push_token_id = encrypt ? info.encryption_key_id : G()->get_option_integer("my_id");
-      return promise.set_value(td_api::make_object<td_api::pushReceiverId>(push_token_id));
+    auto now = static_cast<int64>(Clocks::system());
+    if (info.token == token && info.other_user_ids == input_user_ids && info.is_app_sandbox == is_app_sandbox &&
+        encrypt == info.encrypt) {
+      if (info.state == TokenInfo::State::Reregister ||
+          (info.state == TokenInfo::State::Sync && !should_reregister_on_startup(info.sync_time, now))) {
+        int64 push_token_id = encrypt ? info.encryption_key_id : G()->get_option_integer("my_id");
+        return promise.set_value(td_api::make_object<td_api::pushReceiverId>(push_token_id));
+      }
+      if (info.state == TokenInfo::State::Sync) {
+        info.state = TokenInfo::State::Reregister;
+        info.net_query_id = 0;
+        info.reregister_retry_count = 0;
+        info.promise.set_value(td_api::make_object<td_api::pushReceiverId>());
+        info.promise = std::move(promise);
+        loop();
+        return;
+      }
     }
 
     info.state = TokenInfo::State::Register;
     info.token = std::move(token);
+    info.sync_time = 0;
+    info.reregister_retry_count = 0;
   }
   info.net_query_id = 0;
   info.other_user_ids = std::move(input_user_ids);
@@ -302,6 +320,7 @@ void DeviceTokenManager::reregister_device() {
     auto &token = tokens_[token_type];
     if (token.state == TokenInfo::State::Sync && !token.token.empty()) {
       token.state = TokenInfo::State::Reregister;
+      token.reregister_retry_count = 0;
     }
   }
   loop();
@@ -326,7 +345,33 @@ string DeviceTokenManager::get_database_key(int32 token_type) {
   return PSTRING() << "device_token" << token_type;
 }
 
+string DeviceTokenManager::get_sync_time_database_key(int32 token_type) {
+  return PSTRING() << "device_token_sync_time" << token_type;
+}
+
+bool DeviceTokenManager::should_reregister_on_startup(int64 sync_time, int64 now) {
+  if (sync_time <= 0) {
+    return true;
+  }
+  if (now < sync_time) {
+    return false;
+  }
+  return now - sync_time >= REREGISTER_INTERVAL;
+}
+
+bool DeviceTokenManager::is_invalid_token_error(const Status &error) {
+  return error.code() == 400 && begins_with(error.message(), "TOKEN_");
+}
+
+bool DeviceTokenManager::is_permanent_register_error(const Status &error) {
+  if (error.code() == 400 || error.code() == 401 || error.code() == 403 || error.code() == 406) {
+    return true;
+  }
+  return begins_with(error.message(), "FROZEN_");
+}
+
 void DeviceTokenManager::start_up() {
+  auto now = static_cast<int64>(Clocks::system());
   for (int32 token_type = 1; token_type < TokenType::Size; token_type++) {
     auto serialized = G()->td_db()->get_binlog_pmc()->get(get_database_key(token_type));
     if (serialized.empty()) {
@@ -356,9 +401,15 @@ void DeviceTokenManager::start_up() {
       }
       token.token = serialized.substr(1);
     }
+    auto sync_time_str = G()->td_db()->get_binlog_pmc()->get(get_sync_time_database_key(token_type));
+    if (!sync_time_str.empty()) {
+      token.sync_time = to_integer<int64>(sync_time_str);
+    }
     LOG(INFO) << "Have device token " << token_type << "--->" << token;
-    if (token.state == TokenInfo::State::Sync && !token.token.empty()) {
+    if (token.state == TokenInfo::State::Sync && !token.token.empty() &&
+        should_reregister_on_startup(token.sync_time, now)) {
       token.state = TokenInfo::State::Reregister;
+      token.reregister_retry_count = 0;
     }
   }
   loop();
@@ -368,8 +419,15 @@ void DeviceTokenManager::save_info(int32 token_type) {
   LOG(INFO) << "SET device token " << token_type << "--->" << tokens_[token_type];
   if (tokens_[token_type].token.empty()) {
     G()->td_db()->get_binlog_pmc()->erase(get_database_key(token_type));
+    G()->td_db()->get_binlog_pmc()->erase(get_sync_time_database_key(token_type));
   } else {
     G()->td_db()->get_binlog_pmc()->set(get_database_key(token_type), "*" + serialize(tokens_[token_type]));
+    if (tokens_[token_type].sync_time > 0) {
+      G()->td_db()->get_binlog_pmc()->set(get_sync_time_database_key(token_type),
+                                          to_string(tokens_[token_type].sync_time));
+    } else {
+      G()->td_db()->get_binlog_pmc()->erase(get_sync_time_database_key(token_type));
+    }
   }
   sync_cnt_++;
   G()->td_db()->get_binlog_pmc()->force_sync(
@@ -426,7 +484,7 @@ void DeviceTokenManager::on_result(NetQueryPtr net_query) {
   if (r_flag.is_ok() && r_flag.ok()) {
     if (info.promise) {
       int64 push_token_id = 0;
-      if (info.state == TokenInfo::State::Register) {
+      if (info.state == TokenInfo::State::Register || info.state == TokenInfo::State::Reregister) {
         if (info.encrypt) {
           push_token_id = info.encryption_key_id;
         } else {
@@ -437,12 +495,20 @@ void DeviceTokenManager::on_result(NetQueryPtr net_query) {
     }
     if (info.state == TokenInfo::State::Unregister) {
       info.token.clear();
+      info.sync_time = 0;
+    } else {
+      info.sync_time = static_cast<int64>(Clocks::system());
     }
+    info.reregister_retry_count = 0;
     info.state = TokenInfo::State::Sync;
   } else {
     int32 retry_after = 0;
+    bool is_invalid_token = false;
+    bool is_permanent_error = false;
     if (r_flag.is_error()) {
       auto &error = r_flag.error();
+      is_invalid_token = is_invalid_token_error(error);
+      is_permanent_error = is_permanent_register_error(error);
       if (!G()->is_expected_error(error)) {
         LOG(ERROR) << "Failed to " << info.state << " device: " << error;
       } else {
@@ -450,17 +516,42 @@ void DeviceTokenManager::on_result(NetQueryPtr net_query) {
       }
       info.promise.set_error(r_flag.move_as_error());
     } else {
+      is_invalid_token = true;
+      is_permanent_error = true;
       info.promise.set_error(400, "Receive false as result of registerDevice server request");
     }
     if (info.state == TokenInfo::State::Reregister) {
-      // keep trying to reregister the token
-      return set_timeout_in(clamp(retry_after, 1, 3600));
+      if (is_invalid_token) {
+        LOG(WARNING) << "Dropping rejected device token " << token_type << " without unregister";
+        info.state = TokenInfo::State::Sync;
+        info.token.clear();
+        info.sync_time = 0;
+        info.reregister_retry_count = 0;
+      } else if (is_permanent_error) {
+        LOG(WARNING) << "Stopping device token " << token_type << " reregister after permanent error";
+        info.state = TokenInfo::State::Sync;
+        info.reregister_retry_count = 0;
+        return;
+      } else if (++info.reregister_retry_count > MAX_REREGISTER_RETRIES) {
+        LOG(WARNING) << "Stopping device token " << token_type << " reregister after retry limit";
+        info.state = TokenInfo::State::Sync;
+        info.reregister_retry_count = 0;
+        return;
+      } else {
+        int32 backoff = 60 << (info.reregister_retry_count - 1);
+        return set_timeout_in(clamp(max(retry_after, backoff), 60, 3600));
+      }
     } else if (info.state == TokenInfo::State::Register) {
-      info.state = TokenInfo::State::Unregister;
+      info.state = TokenInfo::State::Sync;
+      info.token.clear();
+      info.sync_time = 0;
+      info.reregister_retry_count = 0;
     } else {
       CHECK(info.state == TokenInfo::State::Unregister);
       info.state = TokenInfo::State::Sync;
       info.token.clear();
+      info.sync_time = 0;
+      info.reregister_retry_count = 0;
     }
   }
   save_info(token_type);
