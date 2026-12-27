@@ -35856,6 +35856,11 @@ MessagesManager::Message *MessagesManager::continue_send_message(DialogId dialog
   }
 
   auto can_send_status = is_ephemeral_message(result_message) ? Status::OK() : can_send_message(dialog_id);
+  // The binlog cannot prove whether the previous client submitted this message.
+  // Keep its local history, retire its send intent, and never create a new query.
+  if (result_message->send_message_log_event_id != 0 && G()->get_option_boolean("x_tgdirector_no_message_replay")) {
+    can_send_status = Status::Error(500, "MESSAGE_DELIVERY_UNCONFIRMED");
+  }
   if (can_send_status.is_ok() && result_message->send_date < now - MAX_RESEND_DELAY &&
       dialog_id != td_->dialog_manager_->get_my_dialog_id()) {
     can_send_status = Status::Error(400, "Message is too old to be re-sent automatically");
@@ -36104,6 +36109,13 @@ void MessagesManager::on_binlog_events(vector<BinlogEvent> &&events) {
           send_update_chat_last_message(to_dialog, "on_reforward_message");
         }
 
+        if (G()->get_option_boolean("x_tgdirector_no_message_replay")) {
+          for (const auto *message : forwarded_messages) {
+            fail_send_message({to_dialog_id, message->message_id}, 500, "MESSAGE_DELIVERY_UNCONFIRMED");
+          }
+          binlog_erase(G()->td_db()->get_binlog(), event.id_);
+          continue;
+        }
         do_forward_messages(to_dialog_id, from_dialog_id, forwarded_messages, log_event.ids, log_event.is_ephemeral,
                             log_event.drop_author, log_event.drop_media_captions, event.id_);
         break;

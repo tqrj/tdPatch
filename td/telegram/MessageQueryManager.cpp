@@ -4896,6 +4896,9 @@ Status MessageQueryManager::process_send_message_fail_error(Status &&error, Dial
                                                             bool is_ephemeral, MessageContentType content_type) {
   int32 error_code = error.code();
   string error_message = error.message().str();
+  if (error_message == "SIM_BIND_REQUIRED") {
+    return std::move(error);
+  }
   switch (error_code) {
     case 420:
       error_code = 429;

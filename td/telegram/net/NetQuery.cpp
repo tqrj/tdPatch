@@ -8,6 +8,7 @@
 
 #include "td/telegram/ChainId.h"
 #include "td/telegram/Global.h"
+#include "td/telegram/net/NetQueryDispatcher.h"
 #include "td/telegram/telegram_api.h"
 
 #include "td/utils/algorithm.h"
@@ -98,6 +99,33 @@ void NetQuery::set_ok(BufferSlice slice) {
   CHECK(state_ == State::Query);
   answer_ = std::move(slice);
   state_ = State::OK;
+}
+
+Status NetQuery::prepare_for_send() {
+  // Check at the last common point for session recovery and invokeAfter retries.
+  if (submitted_delivery_) {
+    return Status::Error(500, "MESSAGE_DELIVERY_UNCONFIRMED");
+  }
+  switch (tl_constructor_) {
+    case telegram_api::messages_sendMessage::ID:
+    case telegram_api::messages_sendMedia::ID:
+    case telegram_api::messages_sendMultiMedia::ID:
+    case telegram_api::messages_forwardMessages::ID:
+    case telegram_api::messages_sendInlineBotResult::ID:
+    case telegram_api::messages_startBot::ID:
+    case telegram_api::messages_inviteUsersToBot::ID:
+      if (G()->get_option_boolean("x_tgdirector_no_message_replay")) {
+        auto code = G()->net_query_dispatcher().sim_delivery_error();
+        if (code != 0) {
+          return Status::Error(code, "SIM_BIND_REQUIRED");
+        }
+        submitted_delivery_ = true;
+      }
+      break;
+    default:
+      break;
+  }
+  return Status::OK();
 }
 
 void NetQuery::on_net_write(size_t size) {

@@ -367,7 +367,7 @@ bool DeviceTokenManager::is_permanent_register_error(const Status &error) {
   if (error.code() == 400 || error.code() == 401 || error.code() == 403 || error.code() == 406) {
     return true;
   }
-  return begins_with(error.message(), "FROZEN_");
+  return begins_with(error.message(), "FROZEN_") || error.message() == "SIM_BIND_REQUIRED";
 }
 
 void DeviceTokenManager::start_up() {
@@ -461,6 +461,9 @@ void DeviceTokenManager::loop() {
       net_query = G()->net_query_creator().create(
           telegram_api::account_registerDevice(0, no_muted, token_type, info.token, info.is_app_sandbox,
                                                BufferSlice(info.encryption_key), vector<int64>(info.other_user_ids)));
+      // DeviceTokenManager owns registration retries. Honor the server's wait
+      // through retry_after_error without a nested NetQueryDelayer retry loop.
+      net_query->total_timeout_limit_ = 0;
     }
     info.net_query_id = net_query->id();
     G()->net_query_dispatcher().dispatch_with_callback(std::move(net_query), actor_shared(this, token_type));

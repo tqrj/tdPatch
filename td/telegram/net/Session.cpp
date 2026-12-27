@@ -994,6 +994,10 @@ void Session::on_message_result_error(mtproto::MessageId message_id, int error_c
 
   cleanup_container(message_id, query);
   mark_as_known(message_id, query);
+  // Record only server refusals of an actual delivery, never a local rejection.
+  if (message == "SIM_BIND_REQUIRED" && query.net_query_->is_submitted_delivery()) {
+    G()->net_query_dispatcher().set_sim_delivery_error(error_code);
+  }
   query.net_query_->set_error(Status::Error(error_code, message), current_info_->connection_->get_name().str());
   query.net_query_->set_message_id(0);
   return_query(std::move(query.net_query_));
@@ -1144,6 +1148,12 @@ void Session::connection_send_query(ConnectionInfo *info, NetQueryPtr &&net_quer
       pending_invoke_after_queries_.push_back(std::move(net_query));
       return;
     }
+  }
+
+  auto status_before_send = net_query->prepare_for_send();
+  if (status_before_send.is_error()) {
+    net_query->set_error(std::move(status_before_send));
+    return return_query(std::move(net_query));
   }
 
   auto now = Time::now();

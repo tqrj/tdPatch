@@ -109,6 +109,22 @@ void NetQueryDispatcher::dispatch(NetQueryPtr net_query) {
   if (net_query->is_ready() && net_query->is_error()) {
     auto code = net_query->error().code();
     auto message = net_query->error().message();
+    // A SIM refusal is terminal. Never queue it for retry or verification.
+    if (message == "SIM_BIND_REQUIRED") {
+      return complete_net_query(std::move(net_query));
+    }
+    if (net_query->is_submitted_delivery()) {
+      // Leave the p5 frozen mapping below intact. Surface even short cooldowns to
+      // the caller instead of keeping a delayed write after the task has stopped.
+      if (code == 420 && message != "FROZEN_METHOD_INVALID") {
+        net_query->set_error(Status::Error(429, message));
+        return complete_net_query(std::move(net_query));
+      }
+      if (code < 0 || code == 500 || code == NetQuery::Resend) {
+        net_query->set_error(Status::Error(500, "MESSAGE_DELIVERY_UNCONFIRMED"));
+        return complete_net_query(std::move(net_query));
+      }
+    }
     if (code == 303) {
       try_fix_migrate(net_query);
     } else if (code == NetQuery::Resend) {

@@ -52,6 +52,7 @@
 #include "td/telegram/MessageTtl.h"
 #include "td/telegram/misc.h"
 #include "td/telegram/net/DcOptions.h"
+#include "td/telegram/net/NetQueryDispatcher.h"
 #include "td/telegram/NotificationManager.h"
 #include "td/telegram/NotificationSettingsManager.h"
 #include "td/telegram/NotificationSettingsScope.h"
@@ -5311,6 +5312,10 @@ void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateReadFeed> updat
 }
 
 void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateSimBindState> update, Promise<Unit> &&promise) {
+  // Only future submissions can proceed. A state update is not a delivery receipt.
+  if (!update->state_->required_ && !update->state_->restricted_) {
+    G()->net_query_dispatcher().set_sim_delivery_error(0);
+  }
   promise.set_value(Unit());
 }
 

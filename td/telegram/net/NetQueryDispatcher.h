@@ -45,6 +45,13 @@ class NetQueryDispatcher {
   void dispatch_with_callback(NetQueryPtr net_query, ActorShared<NetQueryCallback> callback);
   void stop();
 
+  int32 sim_delivery_error() const {
+    return sim_delivery_error_.load();
+  }
+  void set_sim_delivery_error(int32 code) {
+    sim_delivery_error_.store(code);
+  }
+
   void update_session_count();
   void destroy_auth_keys(Promise<> promise);
   void update_use_pfs();
@@ -62,6 +69,7 @@ class NetQueryDispatcher {
  private:
   std::atomic<bool> stop_flag_{false};
   bool need_destroy_auth_key_{false};
+  std::atomic<int32> sim_delivery_error_{0};  // Scoped to this client. No pending writes.
   ActorOwn<NetQueryDelayer> delayer_;
   ActorOwn<NetQueryVerifier> verifier_;
   ActorOwn<DcAuthManager> dc_auth_manager_;

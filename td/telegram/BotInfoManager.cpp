@@ -183,6 +183,10 @@ class InviteUsersToBotQuery final : public Td::ResultHandler {
 
     bool result = result_ptr.ok();
     LOG(INFO) << "Receive result for InviteUsersToBotQuery: " << result;
+    if (!result) {
+      // No positive batch receipt. Avoid claiming per-user outcomes or retrying this write.
+      return on_error(Status::Error(500, "Bot invitation batch not confirmed"));
+    }
     promise_.set_value(Unit());
   }
 

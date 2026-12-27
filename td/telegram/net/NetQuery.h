@@ -114,6 +114,12 @@ class NetQuery final : public TsListNode<NetQueryDebug> {
 
   void set_ok(BufferSlice slice);
 
+  bool is_submitted_delivery() const {
+    return submitted_delivery_;
+  }
+
+  Status prepare_for_send();
+
   void on_net_write(size_t size);
   void on_net_read(size_t size);
 
@@ -279,6 +285,7 @@ class NetQuery final : public TsListNode<NetQueryDebug> {
   bool in_sequence_dispacher_ = false;
   bool may_be_lost_ = false;
   bool is_high_priority_ = false;
+  bool submitted_delivery_ = false;  // Survives resend(), unlike the current MTProto message ID.
 
   template <class T>
   struct movable_atomic final : public std::atomic<T> {
