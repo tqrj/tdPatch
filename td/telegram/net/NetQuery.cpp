@@ -101,12 +101,34 @@ void NetQuery::set_ok(BufferSlice slice) {
   state_ = State::OK;
 }
 
+Status NetQuery::unconfirmed_error() const {
+  if (submission_ == Submission::Join) {
+    return Status::Error(500, "JOIN_RESULT_UNCONFIRMED");
+  }
+  if (submission_ == Submission::Registration) {
+    return Status::Error(500, "DEVICE_REGISTRATION_UNCONFIRMED");
+  }
+  CHECK(is_submitted_delivery());
+  return Status::Error(500, "MESSAGE_DELIVERY_UNCONFIRMED");
+}
+
 Status NetQuery::prepare_for_send() {
   // Check at the last common point for session recovery and invokeAfter retries.
-  if (submitted_delivery_) {
-    return Status::Error(500, "MESSAGE_DELIVERY_UNCONFIRMED");
+  if (submission_ != Submission::None) {
+    return unconfirmed_error();
   }
   switch (tl_constructor_) {
+    case telegram_api::channels_joinChannel::ID:
+    case telegram_api::messages_importChatInvite::ID:
+    case telegram_api::chatlists_joinChatlistInvite::ID:
+      if (G()->get_option_boolean("x_tgdirector_no_message_replay")) {
+        submission_ = Submission::Join;
+      }
+      break;
+    case telegram_api::account_registerDevice::ID:
+      // DeviceTokenManager owns the retry budget for each new registration query.
+      submission_ = Submission::Registration;
+      break;
     case telegram_api::messages_sendMessage::ID:
     case telegram_api::messages_sendMedia::ID:
     case telegram_api::messages_sendMultiMedia::ID:
@@ -119,7 +141,7 @@ Status NetQuery::prepare_for_send() {
         if (code != 0) {
           return Status::Error(code, "SIM_BIND_REQUIRED");
         }
-        submitted_delivery_ = true;
+        submission_ = Submission::Delivery;
       }
       break;
     default:

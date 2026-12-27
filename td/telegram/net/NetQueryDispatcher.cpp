@@ -113,15 +113,21 @@ void NetQueryDispatcher::dispatch(NetQueryPtr net_query) {
     if (message == "SIM_BIND_REQUIRED") {
       return complete_net_query(std::move(net_query));
     }
-    if (net_query->is_submitted_delivery()) {
+    auto submission = net_query->submission();
+    if (submission != NetQuery::Submission::None) {
       // Leave the p5 frozen mapping below intact. Surface even short cooldowns to
       // the caller instead of keeping a delayed write after the task has stopped.
-      if (code == 420 && message != "FROZEN_METHOD_INVALID") {
+      if (code == 420 && message != "FROZEN_METHOD_INVALID" &&
+          submission != NetQuery::Submission::Registration) {
         net_query->set_error(Status::Error(429, message));
         return complete_net_query(std::move(net_query));
       }
       if (code < 0 || code == 500 || code == NetQuery::Resend) {
-        net_query->set_error(Status::Error(500, "MESSAGE_DELIVERY_UNCONFIRMED"));
+        // Preserve explicit RPC errors for joins and registration. Only messages
+        // use the delivery marker and participate in the SIM refusal cache.
+        if (net_query->is_submitted_delivery() || code != 500) {
+          net_query->set_error(net_query->unconfirmed_error());
+        }
         return complete_net_query(std::move(net_query));
       }
     }
