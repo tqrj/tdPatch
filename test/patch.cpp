@@ -2,7 +2,7 @@
 #include "td/utils/tests.h"
 #include "td/utils/tl_parsers.h"
 
-TEST(Patch, Layer236Header) {
+TEST(Patch, Layer237Header) {
   td::MtprotoHeader::Options options;
   options.api_id = 12345;
   options.device_model = "Offline test device";
@@ -13,7 +13,7 @@ TEST(Patch, Layer236Header) {
   for (const auto &bytes : {header.get_default_header(), header.get_anonymous_header()}) {
     td::TlParser parser(bytes);
     ASSERT_EQ(static_cast<td::int32>(0xda9b0d0d), parser.fetch_int());
-    ASSERT_EQ(236, parser.fetch_int());
+    ASSERT_EQ(237, parser.fetch_int());
     ASSERT_EQ(static_cast<td::int32>(0xc1cd5ea9), parser.fetch_int());
     ASSERT_TRUE(parser.get_error() == nullptr);
   }
