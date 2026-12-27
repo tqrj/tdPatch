@@ -138,6 +138,9 @@ Status NetQuery::prepare_for_send() {
     case telegram_api::messages_inviteUsersToBot::ID:
       if (G()->get_option_boolean("x_tgdirector_no_message_replay")) {
         auto code = G()->net_query_dispatcher().sim_delivery_error();
+        if (code == NetQueryDispatcher::SIM_RESTRICTED_BY_UPDATE) {
+          return Status::Error(400, "LOCAL_SIM_BIND_RESTRICTED");
+        }
         if (code != 0) {
           return Status::Error(code, "SIM_BIND_REQUIRED");
         }

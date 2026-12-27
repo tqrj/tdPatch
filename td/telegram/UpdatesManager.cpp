@@ -5313,7 +5313,9 @@ void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateReadFeed> updat
 
 void UpdatesManager::on_update(tl_object_ptr<telegram_api::updateSimBindState> update, Promise<Unit> &&promise) {
   // Only future submissions can proceed. A state update is not a delivery receipt.
-  if (!update->state_->required_ && !update->state_->restricted_) {
+  if (update->state_->restricted_) {
+    G()->net_query_dispatcher().restrict_sim_delivery();
+  } else if (!update->state_->required_) {
     G()->net_query_dispatcher().set_sim_delivery_error(0);
   }
   promise.set_value(Unit());

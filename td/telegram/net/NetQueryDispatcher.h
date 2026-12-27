@@ -45,6 +45,12 @@ class NetQueryDispatcher {
   void dispatch_with_callback(NetQueryPtr net_query, ActorShared<NetQueryCallback> callback);
   void stop();
 
+  // No RPC status accompanies an update. Never overwrite an actual server rejection.
+  static constexpr int32 SIM_RESTRICTED_BY_UPDATE = -1;
+  void restrict_sim_delivery() {
+    int32 expected = 0;
+    sim_delivery_error_.compare_exchange_strong(expected, SIM_RESTRICTED_BY_UPDATE);
+  }
   int32 sim_delivery_error() const {
     return sim_delivery_error_.load();
   }

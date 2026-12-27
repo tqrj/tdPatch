@@ -20,6 +20,7 @@
 #include "td/utils/algorithm.h"
 #include "td/utils/base64.h"
 #include "td/utils/buffer.h"
+#include "td/utils/crypto.h"
 #include "td/utils/format.h"
 #include "td/utils/JsonBuilder.h"
 #include "td/utils/logging.h"
@@ -128,6 +129,16 @@ StringBuilder &operator<<(StringBuilder &string_builder, const DeviceTokenManage
     string_builder << ", encrypted with ID " << token_info.encryption_key_id;
   }
   return string_builder;
+}
+
+// An automatic renewal has no application promise. Keep only the fingerprint of
+// the last explicit TOKEN_* rejection per provider, scoped to this account DB.
+static string rejected_token_key(int32 token_type) {
+  return PSTRING() << "rejected_device_token" << token_type;
+}
+
+static string token_fingerprint(Slice token, bool sandbox, bool encrypt) {
+  return sha256(PSLICE() << sandbox << ':' << encrypt << ':' << token);
 }
 
 void DeviceTokenManager::register_device(tl_object_ptr<td_api::DeviceToken> device_token_ptr,
@@ -264,6 +275,10 @@ void DeviceTokenManager::register_device(tl_object_ptr<td_api::DeviceToken> devi
     info.sync_time = 0;
     info.reregister_retry_count = 0;
   } else {
+    if (G()->td_db()->get_binlog_pmc()->get(rejected_token_key(token_type)) ==
+        token_fingerprint(token, is_app_sandbox, encrypt)) {
+      return promise.set_error(400, "TOKEN_INVALID");
+    }
     auto now = static_cast<int64>(Clocks::system());
     if (info.token == token && info.other_user_ids == input_user_ids && info.is_app_sandbox == is_app_sandbox &&
         encrypt == info.encrypt) {
@@ -511,6 +526,10 @@ void DeviceTokenManager::on_result(NetQueryPtr net_query) {
     if (r_flag.is_error()) {
       auto &error = r_flag.error();
       is_invalid_token = is_invalid_token_error(error);
+      if (is_invalid_token && info.state != TokenInfo::State::Unregister) {
+        G()->td_db()->get_binlog_pmc()->set(rejected_token_key(token_type),
+                                           token_fingerprint(info.token, info.is_app_sandbox, info.encrypt));
+      }
       is_permanent_error = is_permanent_register_error(error);
       if (!G()->is_expected_error(error)) {
         LOG(ERROR) << "Failed to " << info.state << " device: " << error;
