@@ -1,0 +1,10 @@
+{
+  "3441fd1c": "wallet.nftItem",
+  "5439ef98": "starGiftUnique",
+  "85f0a9cd": "starGiftUnique",
+  "9329ea33": "messageActionGramTransfer",
+  "9e8178a2": "exportedNoPaidMessagesToken",
+  "cf5105be": "exportedNoPaidMessagesToken",
+  "e0955a3c": {"target": "auth.sentCodePaymentRequired", "convert": "missing_premium_days.inc"},
+  "e6c31522": "messageActionStarGiftUnique"
+}
