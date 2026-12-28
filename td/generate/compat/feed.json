@@ -1,0 +1,6 @@
+{
+  "dcf754b9": {"target": "feed.feedMessages", "convert": "missing_feed_settings.inc"},
+  "db1a3503": {"target": "feed.feedMessagesNotModified", "convert": "missing_feed_settings.inc"},
+  "ffda656d": "messages.sponsoredMessages",
+  "edf164f1": "storyItem"
+}
