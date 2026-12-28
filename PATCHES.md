@@ -1,9 +1,19 @@
 # tdPatch 补丁与验收
 
-## TDLib 1.8.71 / layer 234
+## TDLib 1.8.71 / layer 237
+
+在 layer 234 的 p5 上合入上游 `c6174a257`（layer 236）及七份已审阅的增量补丁。
+`telegram_api.tl` 和普通、匿名连接头升级到 237，`td_api.tl` 与 C 导出表保持不变。
+原生版本号仍为 `1.8.71`，下游须用同一提交生成绑定并核对 `commit_hash`。
+
+- 开启 `x_tgdirector_no_message_replay` 时，已提交的消息与加群请求不自动重发，恢复日志中的待发消息标为结果未确认。Bot 邀请仅以肯定的批次回执为成功依据。
+- 保留服务端 `SIM_BIND_REQUIRED` 错误。上述选项开启时，SIM 受限更新会阻止后续消息投递，解除限制后只允许新的提交。
+- 设备注册由 `DeviceTokenManager` 统一控制重试。每个账号按推送类型记录最近一次明确遭 `TOKEN_*` 拒绝的令牌指纹，重启后仍拒绝相同令牌。
+
+## TDLib 1.8.71 / layer 234 迁移记录
 
 完整同步上游官方 `v1.8.71` 封版提交 `b04fce43724cbbe58646f8a1966bb8fc9c3c2a6d`（较此前 `1b9efe84d` 补齐 71 个同版本关闭态、Actor 清理、数据库解析及握手性能优化修复），保留 Bot 私聊邀请请求和受邀端服务消息。
-`test/check_patch_delta.py` 以这次上游提交为基线，逐行核对 30 个生产文件的本地补丁。
+`test/check_patch_delta.py` 以这次上游提交为基线，逐行核对 p5 的 32 个生产文件的本地补丁。
 限流分类、会话调度、更新过滤与投递、请求响应、网络统计及多平台可控生命周期/移动应用验证仍由 `test-patches` 回归覆盖。
 `Layer234Header` 检查正常和匿名连接头，`ClientFingerprintAndCompression` 另通过真实 Td 初始化检查正常连接头。
 
@@ -115,20 +125,22 @@ TDLib 改动。本轮不修改该并发实现，也不把一次全量通过当�
 
 ```sh
 python3 test/check_patch_delta.py
+python3 test/test_check_patch_delta.py
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target tdjson test-patches run_all_tests --parallel 3
 ctest --test-dir build --output-on-failure
 ```
 
-`check_patch_delta.py` 要求完整 Git 历史。它对比两次上游基线上的自有补丁增删行，
-验证 13 个原位置文件的旧补丁保留，并验证限流补丁迁移及 Archive 旧代码退役。
-TGDirector 的两项优化以固定增删行纳入同一审计，不跳过 Td.cpp 或放宽其旧补丁检查。
-它是源码差异审计，不是运行时证明。发布工作流在 Windows、macOS 都执行该审计和
-`test-patches`，其中行为测试设置 60 秒期限。
+两项 Python 检查均可离线执行。`check_patch_delta.py` 要求完整的本仓库 Git 历史，先逐行核对
+p5（`3dc1d05db`）的旧补丁，包括限流迁移、Archive 重算退役及更新过滤，再对照独立重放得到的
+layer 237 完整 `td/` 子树和 C 导出表（含 5 个新增导出）。相对 p5 共变更 15 个生产文件。
+审计分别检查已提交内容、暂存区和工作区，包括未被 Git 忽略的未跟踪文件。
+`test_check_patch_delta.py` 用临时仓库验证 CRLF 检出和异常改动。
+发布工作流在 Windows、macOS 执行源码审计及 `test-patches` 行为回归。
 
 `test-patches` 使用合成数据：
 
-- `Layer234Header` 验证正常与匿名连接头声明 234。
+- `Layer237Header` 验证正常与匿名连接头声明 237。
 - `ClientFingerprintAndCompression`：通过真实 Td 初始化后读取连接头，验证版本字符串不加后缀；
   经 NetQueryCreator 检查多种长度的可压缩请求仍未压缩。初始化前设置 networkTypeNone。
 - `DesktopPadding`：检查各 TL 对齐长度的 padding 边界及全部 16 档分布。

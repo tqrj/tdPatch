@@ -7,8 +7,17 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD_UPSTREAM = "d1085f9cebc5a62379991ae1652673954f229c1f"
-OLD_PATCHED = "401e262ed"
+OLD_PATCHED = "401e262ed08c4d9a4db27082e80de4df4aee96c5"
 UPSTREAM = "b04fce43724cbbe58646f8a1966bb8fc9c3c2a6d"
+P5 = "3dc1d05db34db1db385643f0dc97610f20ba2f53"
+
+# 以 c6174a257e2032d142c62eab429847989078ecca 为底，在独立索引重放 p5 和七份
+# 已审查补丁得到的 Git 对象。固定完整子树和 p5 导出表，发布时无需另取上游历史。
+SCOPE = ("td", "tdclientjson_export_list")
+REVIEWED_237 = [
+    "040000 tree f22b43f56a058115203dcc392e533af64450f2c1\ttd",
+    "100644 blob 46bf2a1fa394058650d531e70e7f44c619bd2049\ttdclientjson_export_list",
+]
 
 
 def git(*args):
@@ -32,6 +41,20 @@ def delta(*revisions):
         elif line.startswith(("+", "-")):
             changes.setdefault(path, []).append(line)
     return changes
+
+
+def check_layer237():
+    # 分别检查提交、暂存区和工作区，避免反向修改互相抵消。由 Git 按仓库属性处理 CRLF。
+    entries = git("ls-tree", "HEAD", "--", *SCOPE).splitlines()
+    if entries != REVIEWED_237:
+        raise SystemExit("layer 237 源码树或 C 导出表与审阅结果不符，实际对象为\n" + "\n".join(entries))
+    for label, args in (("暂存区", ("--cached", "HEAD")), ("工作区", ())):
+        changes = git("diff", "--no-ext-diff", "--no-renames", "--name-status", *args, "--", *SCOPE)
+        if changes:
+            raise SystemExit(f"layer 237 {label}存在未审阅的差异\n{changes}")
+    others = git("ls-files", "--others", "--exclude-standard", "--", *SCOPE)
+    if others:
+        raise SystemExit(f"layer 237 存在未跟踪文件\n{others}")
 
 
 def main():
@@ -1229,15 +1252,17 @@ def main():
 +      info.sync_time = 0;
 +      info.reregister_retry_count = 0;""".splitlines()
 
-    actual = delta(UPSTREAM)
+    actual = delta(UPSTREAM, P5)
     failures = []
     for path in sorted(expected.keys() | actual.keys()):
         if expected.get(path) != actual.get(path):
             failures.append(path)
     if failures:
-        raise SystemExit("魔改补丁差异发生变化，请逐项复核：\n" + "\n".join(failures))
-    print(f"PASS: {len(expected)} 个生产文件的自有补丁增删行与已审查预期一致（含限流迁移、TGDirector 优化及多平台可控生命周期）。")
-    print("PASS: MessagesManager 与上游一致，未复活已删除的 Archive 重算。")
+        raise SystemExit("p5 补丁差异发生变化，请逐项复核：\n" + "\n".join(failures))
+    print(f"PASS: p5 的 {len(expected)} 个生产文件的自有补丁增删行与已审查预期一致（含限流迁移、TGDirector 优化及多平台可控生命周期）。")
+    print("PASS: p5 的 MessagesManager 与上游一致，未复活已删除的 Archive 重算。")
+    check_layer237()
+    print("PASS: layer 237 的 td/ 完整源码树和 C 导出表（含 5 个新增导出）均与审阅结果一致。")
 
 
 if __name__ == "__main__":
