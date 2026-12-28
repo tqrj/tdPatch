@@ -195,8 +195,16 @@ if (NOT CMAKE_CROSSCOMPILING)
   )
 
   find_program(TD_COMPAT_PYTHON NAMES python3 python)
-  if (NOT TD_COMPAT_PYTHON)
-    message(FATAL_ERROR "Python 3 is required to generate telegram_api legacy readers")
+  if (TD_COMPAT_PYTHON)
+    execute_process(
+      COMMAND "${TD_COMPAT_PYTHON}" -c "import sys; print(sys.version_info[0] == 3 and sys.version_info[1] >= 6)"
+      OUTPUT_VARIABLE TD_COMPAT_PYTHON_OK
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      RESULT_VARIABLE TD_COMPAT_PYTHON_RESULT
+    )
+  endif()
+  if (NOT TD_COMPAT_PYTHON OR NOT "${TD_COMPAT_PYTHON_RESULT}" STREQUAL "0" OR NOT "${TD_COMPAT_PYTHON_OK}" STREQUAL "True")
+    message(FATAL_ERROR "Python 3.6 or newer (3.x) is required to generate telegram_api legacy readers. Set TD_COMPAT_PYTHON to the host interpreter.")
   endif()
   add_executable(generate_common ${TL_GENERATE_COMMON_SOURCE})
   target_link_libraries(generate_common PRIVATE tdtl tl_writer_cpp)

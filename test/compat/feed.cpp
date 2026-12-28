@@ -4,25 +4,6 @@ namespace {
 using namespace td::telegram_api;
 using namespace compat;
 
-template <class Method>
-auto read_page(const string &hex) {
-  auto data = wire(hex);
-  td::TlBufferParser p(&data);
-  auto result = Method::fetch_result(p);
-  p.fetch_end();
-  LOG_CHECK(!p.get_error()) << p.get_error();
-  return result;
-}
-
-template <class Method>
-void reject_page(const string &hex) {
-  auto data = wire(hex);
-  td::TlBufferParser p(&data);
-  Method::fetch_result(p);
-  p.fetch_end();
-  ASSERT_TRUE(p.get_error());
-}
-
 // 消息向量之后是频道 Orb 和用户 77。频道编号超过 32 位。
 const string channels = "15c4b51c010000004052d17a202000000000000021030000010000002b02000000000000"
                         "034f72621c01c13700f15365";
@@ -93,48 +74,48 @@ TEST(Compat237, FeedMessages) {
   };
 
   auto body = posts + channels + users;
-  auto current = read_page<feed_getFeed>("144d70b507000000" + settings + positions + body);
+  auto current = read_result<feed_getFeed>("144d70b507000000" + settings + positions + body);
   auto &page = checked<feed_feedMessages>(current);
   check(page, true);
   check_settings(page.settings_);
 
   const string legacy = "b954f7dc07000000" + positions + body;
-  auto old = read_page<feed_getFeed>(legacy);
+  auto old = read_result<feed_getFeed>(legacy);
   auto &previous = checked<feed_feedMessages>(old);
   check(previous, true);
   ASSERT_TRUE(!previous.settings_);
-  auto compact = read_page<feed_getFeed>("b954f7dc00000000" + body);
+  auto compact = read_result<feed_getFeed>("b954f7dc00000000" + body);
   auto &without_positions = checked<feed_feedMessages>(compact);
   check(without_positions, false);
   ASSERT_TRUE(!without_positions.settings_);
   check_settings(page.settings_);
 
-  reject_page<feed_getFeed>(legacy.substr(0, legacy.size() - 8));
-  reject_page<feed_getFeed>(legacy + "00000000");
-  reject_page<feed_getFeed>("b954f7dc01000000efbeadde" + body);
-  reject_page<feed_getFeed>("b954f7dc0000000015c4b51cffffffff" + channels + users);
-  reject_page<feed_getFeed>("144d70b500000000" + body);
+  reject_result<feed_getFeed>(legacy.substr(0, legacy.size() - 8));
+  reject_result<feed_getFeed>(legacy + "00000000");
+  reject_result<feed_getFeed>("b954f7dc01000000efbeadde" + body);
+  reject_result<feed_getFeed>("b954f7dc0000000015c4b51cffffffff" + channels + users);
+  reject_result<feed_getFeed>("144d70b500000000" + body);
 }
 
 // TDLib 236（c6174a257e，L2463）的“未修改”仅有 4 字节构造器。
 // 当前没有保存 Feed 设置的消费方，在 RPC 返回值上区分缺失、显式空设置与非默认设置。
 TEST(Compat237, FeedMessagesNotModified) {
-  auto current = read_page<feed_getFeed>("e296a1c7" + settings);
+  auto current = read_result<feed_getFeed>("e296a1c7" + settings);
   auto &saved = checked<feed_feedMessagesNotModified>(current).settings_;
   check_settings(saved);
-  auto cleared = read_page<feed_getFeed>("e296a1c7fe5112720000000015c4b51c00000000");
+  auto cleared = read_result<feed_getFeed>("e296a1c7fe5112720000000015c4b51c00000000");
   auto &empty = checked<feedSettings>(checked<feed_feedMessagesNotModified>(cleared).settings_);
   ASSERT_EQ(0, empty.flags_);
   ASSERT_TRUE(empty.filter_ids_.empty());
 
-  auto legacy = read_page<feed_getFeed>("03351adb");
+  auto legacy = read_result<feed_getFeed>("03351adb");
   ASSERT_TRUE(!checked<feed_feedMessagesNotModified>(legacy).settings_);
   check_settings(saved);
 
-  reject_page<feed_getFeed>("03351a");
-  reject_page<feed_getFeed>("03351adb" + settings);
-  reject_page<feed_getFeed>("e296a1c7");
-  reject_page<feed_getFeed>("efbeadde");
+  reject_result<feed_getFeed>("03351a");
+  reject_result<feed_getFeed>("03351adb" + settings);
+  reject_result<feed_getFeed>("e296a1c7");
+  reject_result<feed_getFeed>("efbeadde");
 }
 
 // TDLib 234（5d2c992b04，L1548）没有 first_after_posts，between_delay 之后是消息向量。
@@ -174,13 +155,13 @@ TEST(Compat237, SponsoredMessages) {
   };
   auto body = ads + channels + users;
   const string legacy = "6d65daff0700000005000000070000000b000000";
-  check(read_page<messages_getSponsoredMessages>("9fcea49a0f00000005000000070000000b0000000d000000" + body), 15);
-  check(read_page<messages_getSponsoredMessages>(legacy + body), 7);
-  check(read_page<feed_getSponsoredMessages>("6d65daff00000000" + body), 0);
-  reject_page<messages_getSponsoredMessages>(legacy + ads + channels);
-  reject_page<messages_getSponsoredMessages>(legacy + body + "01000000");
-  reject_page<messages_getSponsoredMessages>(legacy + "15c4b51c010000007a4bbcd34d00000000000000" + channels + users);
-  reject_page<feed_getFeed>(legacy + body);
+  check(read_result<messages_getSponsoredMessages>("9fcea49a0f00000005000000070000000b0000000d000000" + body), 15);
+  check(read_result<messages_getSponsoredMessages>(legacy + body), 7);
+  check(read_result<feed_getSponsoredMessages>("6d65daff00000000" + body), 0);
+  reject_result<messages_getSponsoredMessages>(legacy + ads + channels);
+  reject_result<messages_getSponsoredMessages>(legacy + body + "01000000");
+  reject_result<messages_getSponsoredMessages>(legacy + "15c4b51c010000007a4bbcd34d00000000000000" + channels + users);
+  reject_result<feed_getFeed>(legacy + body);
 }
 
 // TDLib 223（8b005a6ec7，L1697）的 storyItem 以相册向量结束，后面直接是下一条动态。
@@ -194,7 +175,7 @@ TEST(Compat237, StoryItems) {
   const string metadata = "d65c598d000000000f00000015c4b51c020000000200000007000000";
   const string tail = "4feee65120000000" + channels + users;
   auto check = [&](const string &middle, bool detailed, bool music) {
-    auto result = read_page<stories_getPeerStories>(head + middle + tail);
+    auto result = read_result<stories_getPeerStories>(head + middle + tail);
     auto &page = checked<stories_peerStories>(result);
     auto &list = checked<peerStories>(page.stories_);
     ASSERT_EQ(0x100000321LL, checked<peerChannel>(list.peer_).channel_id_);
@@ -240,9 +221,9 @@ TEST(Compat237, StoryItems) {
   check("3cb9a416ab001c00" + caption + media + metadata + "71c8f8362000000001000000", true, true);
   check(legacy, true, false);
   check("f164f1ed000000001f00000000f1536580425565" + media, false, false);
-  reject_page<stories_getPeerStories>(head + legacy.substr(0, legacy.size() - 8));
-  reject_page<stories_getPeerStories>(head + legacy + tail + "00000000");
-  reject_page<stories_getPeerStories>(head + "f164f1edab000c00" + caption + "efbeadde" + metadata + tail);
-  reject_page<stories_getPeerStories>(head + "efbeadde" + tail);
+  reject_result<stories_getPeerStories>(head + legacy.substr(0, legacy.size() - 8));
+  reject_result<stories_getPeerStories>(head + legacy + tail + "00000000");
+  reject_result<stories_getPeerStories>(head + "f164f1edab000c00" + caption + "efbeadde" + metadata + tail);
+  reject_result<stories_getPeerStories>(head + "efbeadde" + tail);
 }
 }  // namespace

@@ -104,7 +104,10 @@ def convert(source, rule, current, results):
     inline = {"KeyboardButton": "KeyboardInlineButton", "KeyboardButtonRow": "KeyboardInlineButtonRow"}
     if target.result not in (source.result, inline.get(source.result)):
         raise ValueError(f"Wrong result type for {source.name}: {target.result}")
-    if set(rule) - {"target", "action", "convert"}:
+    options = {"target", "action", "convert"}
+    if rule.get("action") == "inlineButtonTypeDisabled" and "convert" not in rule:
+        options.add("discard")
+    if set(rule) - options:
         raise ValueError(f"Unknown conversion options: {rule}")
     fields = source.fields
     if target.name in ("replyInlineMarkup", "keyboardInlineButtonRow"):
@@ -140,8 +143,13 @@ def convert(source, rule, current, results):
             lines.append(f"if ({bit_test(old)}) {{ {assign} }}" if old.flags else assign)
     if "convert" in rule:
         lines.extend((HERE / rule["convert"]).read_text(encoding="utf-8").splitlines())
-    elif available and rule.get("action") != "inlineButtonTypeDisabled":
-        raise ValueError(f"Unmapped fields in {source.name}: {list(available)}")
+    else:
+        for name in rule.get("discard", []):
+            if name not in available:
+                raise ValueError(f"Invalid discarded field in {source.name}: {name}")
+            del available[name]
+        if available:
+            raise ValueError(f"Unmapped fields in {source.name}: {list(available)}")
     if action:
         lines.append("res->type_ = std::move(action);")
     lines.append("return res;" if len(results[target.result]) == 1 else "return std::move(res);")
@@ -209,6 +217,14 @@ def generate(out):
                 code.append("    }")
             code.append("  }")
         code += [f"  return unknown<{expected}>(p, id);", "}"]
+    # Only the historical KeyboardButton union could put these actions in reply
+    # rows. A KeyboardInlineButton (including the Android transition) is invalid.
+    inline_only = cases["keyboardInlineButton"].keys() - cases["keyboardButton"].keys()
+    code += ["", "bool is_legacy_inline_action(int32 id) {", "  switch (static_cast<unsigned>(id)) {"]
+    for key in sorted(inline_only):
+        if history[key].result == "KeyboardButton":
+            code.append(f"    case 0x{key}u:  // {history[key].name}")
+    code += ["      return true;", "    default:", "      return false;", "  }", "}"]
     code += ["", "}  // namespace legacy", "}  // namespace telegram_api", "}  // namespace td"]
     out.mkdir(parents=True, exist_ok=True)
     write(out / "telegram_api_legacy.inc", header)

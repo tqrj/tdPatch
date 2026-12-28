@@ -4,26 +4,6 @@ namespace {
 using namespace td::telegram_api;
 using namespace compat;
 
-// 只读取独立编排的合成结果，不发起 RPC。每个结果都必须精确读到包尾。
-template <class Method>
-auto read_result(const string &hex) {
-  auto data = wire(hex);
-  td::TlBufferParser p(&data);
-  auto result = Method::fetch_result(p);
-  p.fetch_end();
-  LOG_CHECK(!p.get_error()) << p.get_error();
-  return result;
-}
-
-template <class Method>
-void reject_result(const string &hex) {
-  auto data = wire(hex);
-  td::TlBufferParser p(&data);
-  Method::fetch_result(p);
-  p.fetch_end();
-  ASSERT_TRUE(p.get_error());
-}
-
 TEST(Compat237, NoPaidMessagesToken) {
   auto check = [](const string &hex, const string &url, bool has_expiry, int expires) {
     auto result = read_result<contacts_exportNoPaidMessagesToken>(hex);
@@ -217,11 +197,12 @@ TEST(Compat237, UniqueGiftLayouts) {
                          "0800000064000000036e6674810000000000000003555344820000000000000019000000fa000000";
   const string action = "87111c7e40000000";  // 237 的动作，礼物之后还有 from_id
   const string sender = "221751596200000000000000";
-  auto check = [&](const string &gift_hex, bool onchain, bool current) {
+  auto check = [&](const string &gift_hex, bool onchain, td::int64 minimum, bool current) {
     check_service<messageActionStarGiftUnique>(action + gift_hex + sender, [&](const auto &event) {
       const auto &gift = checked<starGiftUnique>(event.gift_);
       ASSERT_EQ(onchain, gift.onchain_sale_);
-      ASSERT_EQ(onchain ? 4294967301LL : 0LL, gift.offer_min_amount_);
+      ASSERT_EQ(minimum, gift.offer_min_amount_);
+      ASSERT_EQ(minimum != 0, (gift.flags_ & starGiftUnique::OFFER_MIN_AMOUNT_MASK) != 0);
       ASSERT_EQ(current, gift.fixed_sale_);
       ASSERT_EQ(current, gift.my_sale_);
       ASSERT_EQ(current ? 50 : 0, gift.fee_bps_);
@@ -250,12 +231,15 @@ TEST(Compat237, UniqueGiftLayouts) {
       ASSERT_EQ(98, checked<peerUser>(event.from_id_).user_id_);
     });
   };
-  check("924121874f233f00050000000100000032000000" + details, true, true);
+  check("924121874f233f00050000000100000032000000" + details, true, 4294967301LL, true);
   // TDLib 233 (562a82abf9) 没有链上售卖标志或最低金额。
-  check("cda9f0854f230100" + details, false, false);
+  check("cda9f0854f230100" + details, false, 0, false);
+  // iOS 234 df323318d4 L2008 的同号声明仅增加链上售卖标志，不带最低金额。
+  check("cda9f0854f230300" + details, true, 0, false);
   // iOS 234 (fc9616013a) 的可选最低金额在礼物编号之前。缺省时直接读取编号。
-  check("98ef39544f2307000500000001000000" + details, true, false);
-  check("98ef39544f230100" + details, false, false);
+  check("98ef39544f2307000500000001000000" + details, true, 4294967301LL, false);
+  check("98ef39544f2305000500000001000000" + details, false, 4294967301LL, false);
+  check("98ef39544f230100" + details, false, 0, false);
   for (const string &id : {"cda9f085", "98ef3954"}) {
     const string prefix = action + id + "00000000" + identity;
     const string minimal = prefix + "15c4b51c000000000800000064000000" + sender;

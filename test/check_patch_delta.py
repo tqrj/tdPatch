@@ -18,7 +18,7 @@ SCOPE = ("td", "tdclientjson_export_list")
 # 的独立索引仅重放 td/generate/compat、生成器与构建规则、KeyboardButton.cpp。
 # 此候选只允许重放后的完整子树。td_api、telegram_api 协议表和 C 导出表不变。
 REVIEWED_237 = [
-    "040000 tree 2231ec0a074180bbb7b261bcaf6982bce1f4ddf7\ttd",
+    "040000 tree 835d6a1ea73fbd435f22b7a95f0bbaa14fff6cf2\ttd",
     "100644 blob 46bf2a1fa394058650d531e70e7f44c619bd2049\ttdclientjson_export_list",
 ]
 

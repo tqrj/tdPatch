@@ -170,6 +170,9 @@ std::string TD_TL_writer_cpp::gen_fetch_class_name(const tl::tl_tree_type *tree_
     assert(tree_type->children[0]->get_type() == tl::NODE_TYPE_TYPE);
     const tl::tl_tree_type *child = static_cast<const tl::tl_tree_type *>(tree_type->children[0]);
 
+    if (tl_name == "telegram_api" && child->type->name == "KeyboardButton") {
+      return "legacy::ReplyButtons";
+    }
     return "TlFetchVector<" + gen_full_fetch_class_name(child) + ">";
   }
 

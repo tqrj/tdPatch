@@ -12,15 +12,6 @@ const string old_dialog = "c6088ad5" + counts + settings;
 const string current_dialog = "f3f789fc" + counts + "05000000" + settings;
 const string empty = "15c4b51c00000000";
 
-template <class Method>
-void reject_page(const string &hex) {
-  auto data = wire(hex);
-  td::TlBufferParser p(&data);
-  Method::fetch_result(p);
-  p.fetch_end();
-  ASSERT_TRUE(p.get_error());
-}
-
 void check_dialog(const dialog &d, int polls) {
   ASSERT_EQ(0x100000123LL, checked<peerChannel>(d.peer_).channel_id_);
   ASSERT_TRUE(d.pinned_ && !d.spam_);
@@ -40,17 +31,13 @@ void check_dialog(const dialog &d, int polls) {
 TEST(Compat237, MixedDialogs) {
   const string head = "93d9fd2d0000000015c4b51c03000000" + current_dialog;
   const string tail = current_dialog + empty + empty + empty;
-  auto data = wire(head + old_dialog + tail);
-  td::TlBufferParser p(&data);
-  auto result = messages_getDialogs::fetch_result(p);
-  p.fetch_end();
-  ASSERT_TRUE(!p.get_error());
+  auto result = read_result<messages_getDialogs>(head + old_dialog + tail);
   auto &page = checked<messages_dialogs>(result);
   ASSERT_EQ(3u, page.dialogs_.size());
   check_dialog(checked<dialog>(page.dialogs_[0]), 5);
   check_dialog(checked<dialog>(page.dialogs_[1]), 0);
   check_dialog(checked<dialog>(page.dialogs_[2]), 5);
-  reject_page<messages_getDialogs>(head + "c6088ad5" + counts + tail);  // 通知设置位置遇到另一条对话。
+  reject_result<messages_getDialogs>(head + "c6088ad5" + counts + tail);  // 通知设置位置遇到另一条对话。
 }
 
 // 5aec5b120e 的 L130、105481a3da 的 L130。前一个群缺少社区字段，后一个已退出且关联社区。
@@ -64,11 +51,7 @@ const string channels = "15c4b51c03000000" + channel_227 + channel_230 + channel
 
 TEST(Compat237, DialogChannels) {
   const string head = "93d9fd2d00000000" + empty + empty;
-  auto data = wire(head + channels + empty);
-  td::TlBufferParser p(&data);
-  auto result = messages_getDialogs::fetch_result(p);
-  p.fetch_end();
-  ASSERT_TRUE(!p.get_error());
+  auto result = read_result<messages_getDialogs>(head + channels + empty);
   const auto &chats = checked<messages_dialogs>(result).chats_;
   ASSERT_EQ(3u, chats.size());
   auto &first = checked<channel>(chats[0]);
@@ -85,13 +68,26 @@ TEST(Compat237, DialogChannels) {
   ASSERT_TRUE(second.megagroup_ && second.left_);
   ASSERT_TRUE(checked<chatBannedRights>(second.default_banned_rights_).send_plain_);
   ASSERT_EQ(1 << 20, second.flags2_);
+  ASSERT_TRUE(!second.in_news_);
   ASSERT_EQ(0x10000002cLL, second.linked_community_id_);
   auto &last = checked<channel>(chats[2]);
   ASSERT_EQ(0x100000125LL, last.id_);
   ASSERT_EQ("New", last.title_);
   ASSERT_EQ(55, last.pinned_msg_id_);
-  reject_page<messages_getDialogs>(head + "15c4b51c01000000" + channel_227.substr(0, channel_227.size() - 8));
-  reject_page<messages_getDialogs>(head + "15c4b51c01000000" + channel_230.substr(0, channel_230.size() - 8));
+
+  // iOS 232 d058343559 L104 在同一编号增加 flags2.21，后面没有置顶消息字段。
+  const string news = "c6349fd420000000000020002401000001000000034162631c01c13701f15365";
+  auto result232 = read_result<messages_getDialogs>(head + "15c4b51c02000000" + news + channel_237 + empty);
+  const auto &channels232 = checked<messages_dialogs>(result232).chats_;
+  ASSERT_EQ(2u, channels232.size());
+  auto &broadcast = checked<channel>(channels232[0]);
+  ASSERT_TRUE(broadcast.broadcast_ && broadcast.in_news_);
+  ASSERT_EQ(1 << 21, broadcast.flags2_);
+  ASSERT_EQ("Abc", broadcast.title_);
+  ASSERT_EQ(0, broadcast.pinned_msg_id_);
+  ASSERT_EQ(55, checked<channel>(channels232[1]).pinned_msg_id_);
+  reject_result<messages_getDialogs>(head + "15c4b51c01000000" + channel_227.substr(0, channel_227.size() - 8));
+  reject_result<messages_getDialogs>(head + "15c4b51c01000000" + channel_230.substr(0, channel_230.size() - 8));
 }
 
 // 5aec5b120e L115。第一个用户末尾的付费消息字段仍为 long，紧跟的 237 用户才有社区字段。
@@ -135,13 +131,9 @@ void check_page(const Page &page, bool topics) {
 const string topic_list = "15c4b51c010000009b103f0209000000";
 
 TEST(Compat237, DialogUsers) {
-  auto data = wire("93d9fd2d01000000" + topic_list + dialog_body);
-  td::TlBufferParser p(&data);
-  auto result = messages_getDialogs::fetch_result(p);
-  p.fetch_end();
-  ASSERT_TRUE(!p.get_error());
+  auto result = read_result<messages_getDialogs>("93d9fd2d01000000" + topic_list + dialog_body);
   check_page(checked<messages_dialogs>(result), true);
-  reject_page<messages_getDialogs>("93d9fd2d00000000" + empty + empty + empty + "15c4b51c01000000" +
+  reject_result<messages_getDialogs>("93d9fd2d00000000" + empty + empty + empty + "15c4b51c01000000" +
                                    user_227.substr(0, user_227.size() - 8));
 }
 
@@ -150,28 +142,20 @@ TEST(Compat237, DialogPagination) {
   const string full = "406cba15" + dialog_body;
   const string slice = "f394e07129000000" + dialog_body;
   const string current = "447074d10100000029000000" + topic_list + dialog_body;
-  auto data = wire(full);
-  td::TlBufferParser p(&data);
-  auto result = messages_getDialogs::fetch_result(p);
-  p.fetch_end();
-  ASSERT_TRUE(!p.get_error());
+  auto result = read_result<messages_getDialogs>(full);
   check_page(checked<messages_dialogs>(result), false);
   for (const auto &body : {slice, current}) {
-    auto bytes = wire(body);
-    td::TlBufferParser parser(&bytes);
-    auto response = messages_getDialogs::fetch_result(parser);
-    parser.fetch_end();
-    ASSERT_TRUE(!parser.get_error());
+    auto response = read_result<messages_getDialogs>(body);
     auto &page = checked<messages_dialogsSlice>(response);
     ASSERT_EQ(41, page.count_);
     check_page(page, body == current);
   }
   for (const auto &body : {full, slice}) {
-    reject_page<messages_getDialogs>(body.substr(0, body.size() - 8));
-    reject_page<messages_getDialogs>(body + "00000000");
+    reject_result<messages_getDialogs>(body.substr(0, body.size() - 8));
+    reject_result<messages_getDialogs>(body + "00000000");
   }
-  reject_page<messages_getDialogs>("406cba1515c4b51cffffffff" + empty + empty + empty);
-  reject_page<messages_getDialogs>("f394e0712900000015c4b51c01000000" + user_227 + empty + empty + empty);
+  reject_result<messages_getDialogs>("406cba1515c4b51cffffffff" + empty + empty + empty);
+  reject_result<messages_getDialogs>("f394e0712900000015c4b51c01000000" + user_227 + empty + empty + empty);
 }
 
 // 562a82abf9 L896。指定会话的 users 向量之后还必须完整读取 updates.state。
@@ -180,11 +164,7 @@ TEST(Compat237, PeerDialogs) {
   const string legacy = "54c37133" + body;
   const string current = "e5f349a701000000" + topic_list + body;
   for (const auto &hex : {legacy, current}) {
-    auto data = wire(hex);
-    td::TlBufferParser p(&data);
-    auto result = messages_getPeerDialogs::fetch_result(p);
-    p.fetch_end();
-    ASSERT_TRUE(!p.get_error());
+    auto result = read_result<messages_getPeerDialogs>(hex);
     auto &page = checked<messages_peerDialogs>(result);
     check_page(page, hex == current);
     auto &state = checked<updates_state>(page.state_);
@@ -194,9 +174,9 @@ TEST(Compat237, PeerDialogs) {
     ASSERT_EQ(17, state.seq_);
     ASSERT_EQ(6, state.unread_count_);
   }
-  reject_page<messages_getPeerDialogs>(legacy.substr(0, legacy.size() - 8));
-  reject_page<messages_getPeerDialogs>(legacy + "00000000");
-  reject_page<messages_getPeerDialogs>("406cba15" + body);  // 不能把普通整页当成指定会话。
+  reject_result<messages_getPeerDialogs>(legacy.substr(0, legacy.size() - 8));
+  reject_result<messages_getPeerDialogs>(legacy + "00000000");
+  reject_result<messages_getPeerDialogs>("406cba15" + body);  // 不能把普通整页当成指定会话。
 }
 
 // 8b005a6ec7 L1627 与 562a82abf9 L1698。223 话题在未读反应数后立即读取创建者。
@@ -212,11 +192,7 @@ TEST(Compat237, ForumTopics) {
   const string tail = messages + channels + users + "99010000";
   for (const auto &head : {legacy, current}) {
     for (const auto &item : {old_topic, new_topic}) {
-      auto data = wire(head + "15c4b51c01000000" + item + author + tail);
-      td::TlBufferParser p(&data);
-      auto result = messages_getForumTopics::fetch_result(p);
-      p.fetch_end();
-      ASSERT_TRUE(!p.get_error());
+      auto result = read_result<messages_getForumTopics>(head + "15c4b51c01000000" + item + author + tail);
       auto &page = checked<messages_forumTopics>(result);
       ASSERT_TRUE(page.order_by_create_date_);
       ASSERT_EQ(10, page.count_);
@@ -245,8 +221,8 @@ TEST(Compat237, ForumTopics) {
     }
   }
   const string prefix = legacy + "15c4b51c01000000" + old_topic;
-  reject_page<messages_getForumTopics>(prefix + "07000000" + author + tail);
-  reject_page<messages_getForumTopics>(prefix + author + tail.substr(0, tail.size() - 8));
-  reject_page<messages_getForumTopics>(prefix + author + tail + "00000000");
+  reject_result<messages_getForumTopics>(prefix + "07000000" + author + tail);
+  reject_result<messages_getForumTopics>(prefix + author + tail.substr(0, tail.size() - 8));
+  reject_result<messages_getForumTopics>(prefix + author + tail + "00000000");
 }
 }  // namespace

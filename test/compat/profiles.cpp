@@ -11,19 +11,8 @@ const string profile_peers = "15c4b51c02000000"
                              "15c4b51c020000007a4bbcd34d000000000000007a4bbcd36300000000000000";
 
 template <class Query>
-auto read_profile_result(const string &hex) {
-  auto data = wire(hex);
-  td::TlBufferParser p(&data);
-  auto result = Query::fetch_result(p);
-  p.fetch_end();
-  LOG_CHECK(!p.get_error()) << p.get_error();
-  ASSERT_TRUE(result != nullptr);
-  return result;
-}
-
-template <class Query>
 auto read_profile(const string &hex) {
-  auto result = read_profile_result<Query>(hex + profile_peers);
+  auto result = read_result<Query>(hex + profile_peers);
   ASSERT_EQ(2u, result->chats_.size());
   auto &group = checked<channel>(result->chats_[0]);
   ASSERT_EQ(801, group.id_);
@@ -149,7 +138,7 @@ TEST(Compat237, ProfilePeerSettings) {
 // TDLib 223 (8b005a6ec7)，reactionsNotifySettings#56e34970 的两个来源之后就是铃声和预览开关。
 TEST(Compat237, ProfileReactionNotifications) {
   auto check = [](const string &hex, int flags, bool previews) {
-    auto result = read_profile_result<account_getReactionsNotifySettings>(hex);
+    auto result = read_result<account_getReactionsNotifySettings>(hex);
     ASSERT_EQ(flags, result->flags_);
     ASSERT_EQ((flags & 1) != 0, result->messages_notify_from_ != nullptr);
     ASSERT_EQ((flags & 2) != 0, result->stories_notify_from_ != nullptr);
@@ -175,7 +164,7 @@ TEST(Compat237, ProfileReactionNotifications) {
 
 // TDLib 225 (7e3361e5a4)，connectedBot#cd64636c 的 rights 后没有设备、日期和地点。
 TEST(Compat237, ProfileConnectedBot) {
-  auto result = read_profile_result<account_getConnectedBots>(
+  auto result = read_result<account_getConnectedBots>(
       "7bf8d71715c4b51c02000000"
       "6c6364cd00000000630000000000000073f38cb851000000"
       "15c4b51c010000004d0000000000000015c4b51c010000002301000001000000f74c62a002000000"
@@ -343,30 +332,21 @@ TEST(Compat237, ProfileCommunityFull) {
   ASSERT_TRUE(!full.notify_settings_ && full.linked_peers_.empty());
 }
 
-template <class Query>
-void reject_profile(const string &hex) {
-  auto data = wire(hex);
-  td::TlBufferParser p(&data);
-  Query::fetch_result(p);
-  p.fetch_end();
-  ASSERT_TRUE(p.get_error());
-}
-
 TEST(Compat237, ProfileRejectsMalformedInput) {
   const string user = "3ec12ba000000000001000004d00000000000000f74177f4000000000c2c62990000000007000000";
   const string bot = "5cd43cf963000000000000002301000001000000";
   const string valid = "2e156d3b" + user + bot + "036f7267" + profile_peers;
-  read_profile_result<users_getFullUser>(valid);
-  reject_profile<users_getFullUser>(valid.substr(0, valid.size() - 8));  // 最后一个用户 ID 被截断
-  reject_profile<users_getFullUser>(valid + "00000000");
-  reject_profile<users_getFullUser>("2e156d3b" + user + bot + "0c616263");  // 说明声明 12 字节，仅剩 3 字节
-  reject_profile<users_getFullUser>("2e156d3b" + user + "efbeadde" + profile_peers);
-  reject_profile<channels_getFullChannel>("9cd1d7e5" + valid.substr(8));  // UserFull 出现在 ChatFull 的位置
-  reject_profile<channels_getFullChannel>(
+  read_result<users_getFullUser>(valid);
+  reject_result<users_getFullUser>(valid.substr(0, valid.size() - 8));  // 最后一个用户 ID 被截断
+  reject_result<users_getFullUser>(valid + "00000000");
+  reject_result<users_getFullUser>("2e156d3b" + user + bot + "0c616263");  // 说明声明 12 字节，仅剩 3 字节
+  reject_result<users_getFullUser>("2e156d3b" + user + "efbeadde" + profile_peers);
+  reject_result<channels_getFullChannel>("9cd1d7e5" + valid.substr(8));  // UserFull 出现在 ChatFull 的位置
+  reject_result<channels_getFullChannel>(
       "9cd1d7e507a5b7cb000000002203000000000000036374792db23123030000000000000015c4b51cffffffff" +
       profile_peers);  // 社区关联向量长度为负
-  reject_profile<account_getConnectedBots>(
+  reject_result<account_getConnectedBots>(
       "7bf8d71715c4b51c010000006c6364cd00000000630000000000000073f38cb800000000efbeadde15c4b51c00000000");
-  reject_profile<account_getReactionsNotifySettings>("7049e35600000000bebee897efbeadde");  // 非法 Bool
+  reject_result<account_getReactionsNotifySettings>("7049e35600000000bebee897efbeadde");  // 非法 Bool
 }
 }  // namespace

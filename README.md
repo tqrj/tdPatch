@@ -50,6 +50,7 @@ for a list of all available `TDLib` [methods](https://core.telegram.org/tdlib/do
 * zlib
 * gperf (build only)
 * CMake (3.10+, build only)
+* Python 3.6+ (3.x, build host only, for the tdPatch compatibility generator, set `-DTD_COMPAT_PYTHON=/path/to/python3` if needed)
 * PHP (optional, for documentation generation)
 
 <a name="building"></a>

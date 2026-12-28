@@ -13,7 +13,7 @@ const string style = "3034dd4f0c00000079df0d8648700000";  // bg_success + icon
 const string text = "026f6b00";
 
 template <class Check>
-void check_inline(const string &encoded, bool styled, Check check) {
+void check_inline_action(const string &encoded, bool styled, Check check) {
   auto data = wire(row + first + encoded + last);
   td::TlBufferParser p(&data);
   auto result = ReplyMarkup::fetch(p);
@@ -39,6 +39,12 @@ void check_inline(const string &encoded, bool styled, Check check) {
   ASSERT_EQ("end", checked<inlineButtonTypeCopy>(trailing.type_).copy_text_);
 }
 
+template <class Check>
+void check_inline(const string &encoded, bool styled, Check check) {
+  check_inline_action(encoded, styled, check);
+  check_omitted_reply(encoded);
+}
+
 TEST(Compat237, InlineCallback) {
   const string payload = "0400ff8001000000";
   auto callback = [](bool password) {
@@ -48,7 +54,7 @@ TEST(Compat237, InlineCallback) {
       ASSERT_EQ(td::Slice("\x00\xff\x80\x01", 4), action.data_.as_slice());
     };
   };
-  check_inline("22a3c11100000000" + text + "38bc552901000000" + payload, false, callback(true));
+  check_inline_action("22a3c11100000000" + text + "38bc552901000000" + payload, false, callback(true));
   check_inline("6bdbbb3500000000" + text + payload, false, callback(false));
   check_inline("6bdbbb3501000000" + text + payload, false, callback(true));
   check_inline("60c92be600000000" + text + payload, false, callback(false));
@@ -212,8 +218,17 @@ TEST(Compat237, InlineRejectsMalformedInput) {
   };
   const string callback = "6bdbbb3501000000" + text + "0400ff8001000000";
   const string single = "5402a34815c4b51c01000000838b607715c4b51c01000000";
-  // 同一行号用在普通键盘时，旧回调不能变成可发送文字。按钮也不能占用现版动作的位置。
-  reject("d199dd850000000015c4b51c01000000838b607715c4b51c01000000" + callback);
+  // 普通行只能兼容历史 KeyboardButton。现版和过渡版内联按钮仍是错误类型。
+  const string reply = "d199dd850000000015c4b51c01000000838b607715c4b51c01000000";
+  reject(reply + first);
+  reject(reply + "550c1c9c00000000016100009d6138a4");
+  reject(reply + "efbeadde");
+  reject(reply + callback.substr(0, callback.size() - 8));
+  reject(reply + callback + "00000000");
+  reject(reply + "7b0388e9" + text + "7a4bbcd30100000000000000");  // User 占用了 InputUser 的位置
+  reject(reply + "b5fbb99302000000" + text + "0361736b15c4b51cffffffff");
+  // 独立 RPC 要求返回可表示的按钮，不能把过滤后的空指针当作成功。
+  reject_result<bots_getRequestedWebViewButton>(callback);
   reject(single + "22a3c11100000000" + text + callback);
   reject(single + "7b0388e9" + text + "7a4bbcd30100000000000000");          // User 占用了 InputUser 的位置
   reject(single + "b5fbb99302000000" + text + "0361736b15c4b51cffffffff");  // peer_types 数量为负
@@ -223,11 +238,7 @@ TEST(Compat237, InlineRejectsMalformedInput) {
 
   const string auth = "ec23d63c800000007a4bbcd301000000000000000b6578616d706c652e6f7267";
   for (auto &encoded : {auth, auth + "0361707000000000"}) {  // 缺应用名或多余尾部
-    auto data = wire(encoded);
-    td::TlBufferParser p(&data);
-    messages_requestUrlAuth::fetch_result(p);
-    p.fetch_end();
-    ASSERT_TRUE(p.get_error());
+    reject_result<messages_requestUrlAuth>(encoded);
   }
 }
 }  // namespace

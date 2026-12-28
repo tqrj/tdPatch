@@ -28,11 +28,7 @@ string history(const string &media) {
 }
 
 TEST(Compat237, PollHistory223) {
-  auto data = wire(history("98e7d64b" + quiz223 + results223));
-  td::TlBufferParser p(&data);
-  auto result = messages_getHistory::fetch_result(p);
-  p.fetch_end();
-  ASSERT_TRUE(!p.get_error());
+  auto result = read_result<messages_getHistory>(history("98e7d64b" + quiz223 + results223));
   auto &page = checked<messages_messages>(result);
   ASSERT_EQ(2u, page.messages_.size());
   auto &msg = checked<message>(page.messages_[0]);
@@ -41,6 +37,8 @@ TEST(Compat237, PollHistory223) {
   auto &quiz = checked<poll>(media.poll_);
   ASSERT_EQ(0x0102030411223344LL, quiz.id_);
   ASSERT_TRUE(quiz.closed_ && quiz.public_voters_ && quiz.quiz_);
+  ASSERT_TRUE(!quiz.open_answers_ && !quiz.revoting_disabled_ && !quiz.shuffle_answers_ &&
+              !quiz.hide_results_until_close_);
   ASSERT_EQ("Q?", checked<textWithEntities>(quiz.question_).text_);
   ASSERT_EQ(2u, quiz.answers_.size());
   auto &a = checked<pollAnswer>(quiz.answers_[0]);
@@ -77,6 +75,28 @@ TEST(Compat237, PollHistory223) {
   ASSERT_EQ(83, msg.views_);
   ASSERT_EQ(7, msg.forwards_);
   ASSERT_EQ(20, checked<messageEmpty>(page.messages_[1]).id_);
+
+  // Desktop 9f57a82c75 L1229 与 Android TL_poll_layer223 在同号布局增加 4 个 true 位。
+  // 不读取 hash，也不把没有声明的第 10 位解释为 creator。
+  auto check_flags = [](const string &flags, int expected) {
+    auto result = read_result<messages_getHistory>(history("98e7d64b31717458" + poll_id + flags + question + answers223 + results223));
+    const auto &messages = checked<messages_messages>(result).messages_;
+    ASSERT_EQ(2u, messages.size());
+    const auto &media = checked<messageMediaPoll>(checked<message>(messages[0]).media_);
+    const auto &poll = *media.poll_;
+    ASSERT_EQ(expected, poll.flags_);
+    ASSERT_EQ((expected & 64) != 0, poll.open_answers_);
+    ASSERT_EQ((expected & 128) != 0, poll.revoting_disabled_);
+    ASSERT_EQ((expected & 256) != 0, poll.shuffle_answers_);
+    ASSERT_EQ((expected & 512) != 0, poll.hide_results_until_close_);
+    ASSERT_TRUE(!poll.creator_);
+    ASSERT_EQ(0, poll.hash_);
+    ASSERT_EQ(5, checked<pollResults>(media.results_).total_voters_);
+    ASSERT_EQ(20, checked<messageEmpty>(messages[1]).id_);
+  };
+  check_flags("80020000", 0x280);
+  check_flags("c0030000", 0x3c0);
+  check_flags("40050000", 0x140);
 }
 
 const string quiz224 = "e95b42b8" + poll_id + "8a050000" + question +
@@ -208,11 +228,7 @@ TEST(Compat237, PollCurrent) {
   const string results = "5eb17bba0600000015c4b51c01000000"
                          "0a234536070000000300ff020500000015c4b51c01000000221751596300000000000000"
                          "05000000";
-  auto data = wire(history("664e3f7701000000" + quiz + results + "2063ed3d"));
-  td::TlBufferParser p(&data);
-  auto result = messages_getHistory::fetch_result(p);
-  p.fetch_end();
-  ASSERT_TRUE(!p.get_error());
+  auto result = read_result<messages_getHistory>(history("664e3f7701000000" + quiz + results + "2063ed3d"));
   auto &page = checked<messages_messages>(result);
   ASSERT_EQ(2u, page.messages_.size());
   auto &msg = checked<message>(page.messages_[0]);
