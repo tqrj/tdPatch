@@ -1,0 +1,20 @@
+{
+  "96eaa5eb": "draftMessage",
+  "60fe3294": "draftMessage",
+  "1b0c841a": "draftMessageEmpty",
+  "869fbe10": "inputReplyToMessage",
+  "3bd4b7c2": "inputReplyToMessage",
+  "b3ba0635": "inputMediaPhoto",
+  "1e287d04": "inputMediaUploadedPhoto",
+  "376d975c": "sendMessageTextDraftAction",
+  "a2cb24f9": "sendMessageRichMessageDraftAction",
+  "e2b23b51": "inputSendMessageRichMessageDraftAction",
+  "d4eab551": {
+    "target": "inputRichMessageHTML",
+    "convert": "draft_rich_files.inc"
+  },
+  "09ac8186": {
+    "target": "inputRichMessageMarkdown",
+    "convert": "draft_rich_files.inc"
+  }
+}
