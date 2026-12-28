@@ -1,0 +1,11 @@
+{
+  "0f94e5f1": {"target": "inputMediaPoll", "convert": "poll_answers.inc"},
+  "4bd6e798": "messageMediaPoll",
+  "58747131": {"target": "poll", "convert": "poll223.inc"},
+  "b8425be9": "poll",
+  "ff16e2ca": "pollAnswer",
+  "3b6ddad2": "pollAnswerVoters",
+  "7adf2420": "pollResults",
+  "aca1657b": "updateMessagePoll",
+  "24f40e77": {"target": "updateMessagePollVote", "convert": "poll_vote.inc"}
+}
