@@ -1,0 +1,58 @@
+{
+  "a2fa4880": [
+    {"target": "keyboardButton", "action": "buttonTypeDefault"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "7d170cff": [
+    {"target": "keyboardButton", "action": "buttonTypeDefault"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "b16a6c29": [
+    {"target": "keyboardButton", "action": "buttonTypeRequestPhone"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "417efd8f": [
+    {"target": "keyboardButton", "action": "buttonTypeRequestPhone"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "fc796b3f": [
+    {"target": "keyboardButton", "action": "buttonTypeRequestGeoLocation"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "aa40f94d": [
+    {"target": "keyboardButton", "action": "buttonTypeRequestGeoLocation"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "bbc7515d": [
+    {"target": "keyboardButton", "action": "buttonTypeRequestPoll"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "7a11d782": [
+    {"target": "keyboardButton", "action": "buttonTypeRequestPoll"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "53d7bfd8": [
+    {"target": "keyboardButton", "action": "buttonTypeRequestPeer"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "5b0f15f5": [
+    {"target": "keyboardButton", "action": "buttonTypeRequestPeer"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "c9662d05": [
+    {"target": "keyboardButton", "action": "inputButtonTypeRequestPeer"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "02b78156": [
+    {"target": "keyboardButton", "action": "inputButtonTypeRequestPeer"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "a0c0505c": [
+    {"target": "keyboardButton", "action": "buttonTypeSimpleWebView"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ],
+  "e15c4370": [
+    {"target": "keyboardButton", "action": "buttonTypeSimpleWebView"},
+    {"target": "keyboardInlineButton", "action": "inlineButtonTypeDisabled"}
+  ]
+}
