@@ -14,8 +14,11 @@ P5 = "3dc1d05db34db1db385643f0dc97610f20ba2f53"
 # 以 c6174a257e2032d142c62eab429847989078ecca 为底，在独立索引重放 p5 和七份
 # 已审查补丁得到的 Git 对象。固定完整子树和 p5 导出表，发布时无需另取上游历史。
 SCOPE = ("td", "tdclientjson_export_list")
+# #159 在 v1.8.71-p6 (46da304d，td 子树 f22b43f56a058115203dcc392e533af64450f2c1)
+# 的独立索引仅重放 td/generate/compat、生成器与构建规则、KeyboardButton.cpp。
+# 此候选只允许重放后的完整子树。td_api、telegram_api 协议表和 C 导出表不变。
 REVIEWED_237 = [
-    "040000 tree f22b43f56a058115203dcc392e533af64450f2c1\ttd",
+    "040000 tree 2231ec0a074180bbb7b261bcaf6982bce1f4ddf7\ttd",
     "100644 blob 46bf2a1fa394058650d531e70e7f44c619bd2049\ttdclientjson_export_list",
 ]
 
