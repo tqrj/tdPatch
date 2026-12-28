@@ -1,0 +1,5 @@
+{
+  "774bbdf4": {"target": "messages.chatInviteJoinResultWebView", "convert": "join_webview226.inc"},
+  "2f51c337": {"target": "messages.chatInviteJoinResultWebView", "convert": "join_webview227.inc"},
+  "11dfa986": "updateBotChatInviteRequester"
+}
