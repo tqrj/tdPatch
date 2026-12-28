@@ -1,0 +1,11 @@
+{
+  "15ba6c40": "messages.dialogs",
+  "1c32b11c": "channel",
+  "31774388": "user",
+  "3371c354": "messages.peerDialogs",
+  "367617d3": "messages.forumTopics",
+  "71e094f3": "messages.dialogsSlice",
+  "cdff0eca": {"target": "forumTopic", "convert": "missing_poll_count.inc"},
+  "d49f34c6": "channel",
+  "d58a08c6": {"target": "dialog", "convert": "missing_poll_count.inc"}
+}
