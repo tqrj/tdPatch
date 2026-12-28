@@ -1,0 +1,8 @@
+{
+  "48a30254": "replyInlineMarkup",
+  "77608b83": "keyboardInlineButtonRow",
+  "58f7fcb6": "replyInlineMarkup",
+  "9c1c0c55": "keyboardInlineButton",
+  "258aff05": {"target": "keyboardInlineButton", "action": "inlineButtonTypeUrl"},
+  "d80c25ec": {"target": "keyboardInlineButton", "action": "inlineButtonTypeUrl"}
+}

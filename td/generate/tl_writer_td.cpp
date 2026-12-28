@@ -51,6 +51,14 @@ bool TD_TL_writer::is_combinator_supported(const tl::tl_combinator *constructor)
 
 bool TD_TL_writer::is_default_constructor_generated(const tl::tl_combinator *t, bool can_be_parsed,
                                                     bool can_be_stored) const {
+  // Receive-only, flagless classes normally have just a parsing constructor.
+  // Legacy readers fill the current fields after consuming the old layout.
+  if (tl_name == "telegram_api" && can_be_parsed &&
+      (t->name == "auth.sentCodePaymentRequired" || t->name == "botVerification" ||
+       t->name == "feed.feedMessagesNotModified" || t->name == "messages.chatInviteJoinResultWebView" ||
+       t->name == "updateMessagePollVote")) {
+    return true;
+  }
   return tl_name == "td_api" || tl_name == "TdApi" || (t->var_count > 0 && can_be_parsed) || t->name == "updates";
 }
 

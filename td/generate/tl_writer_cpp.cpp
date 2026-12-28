@@ -205,6 +205,9 @@ std::string TD_TL_writer_cpp::gen_full_fetch_class_name(const tl::tl_tree_type *
   if (expected_constructor_id == 0) {
     return gen_fetch_class_name(tree_type);
   }
+  if (tl_name == "telegram_api" && !is_built_in_simple_type(name) && !is_built_in_complex_type(name)) {
+    return "legacy::Boxed<" + gen_main_class_name(t) + ">";
+  }
   return "TlFetchBoxed<" + gen_fetch_class_name(tree_type) + ", " + int_to_string(expected_constructor_id) + ">";
 }
 
@@ -607,6 +610,10 @@ std::string TD_TL_writer_cpp::gen_fetch_function_begin(const std::string &parser
     return result;
   }
 
+  if (tl_name == "telegram_api" && parser_type == -1) {
+    return "\n" + returned_type + class_name + "::fetch(" + parser_name + " &p) {\n"
+           "  using LegacyTarget = " + class_name + ";\n";
+  }
   return "\n" + returned_type + class_name + "::fetch(" + parser_name +
          " &p) {\n"
          "#define FAIL(error) p.set_error(error); return nullptr;\n" +
@@ -627,6 +634,9 @@ std::string TD_TL_writer_cpp::gen_fetch_function_end(bool has_parent, int field_
     return "{}\n";
   }
 
+  if (tl_name == "telegram_api" && parser_type == -1) {
+    return "}\n";
+  }
   if (parser_type == -1) {
     return "#undef FAIL\n"
            "}\n";
@@ -716,6 +726,11 @@ std::string TD_TL_writer_cpp::gen_fetch_switch_case(const tl::tl_combinator *t, 
 }
 
 std::string TD_TL_writer_cpp::gen_fetch_switch_end() const {
+  if (tl_name == "telegram_api") {
+    return "    default:\n"
+           "      return legacy::fetch<LegacyTarget>(p, constructor);\n"
+           "  }\n";
+  }
   return "    default:\n"
          "      FAIL(PSTRING() << \"Unknown constructor found \" << format::as_hex(constructor));\n"
          "  }\n";

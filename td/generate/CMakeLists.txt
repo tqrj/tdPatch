@@ -32,6 +32,7 @@ set(TL_TD_AUTO_SOURCE
   ${TD_AUTO_INCLUDE_DIR}/telegram/telegram_api_7.cpp
   ${TD_AUTO_INCLUDE_DIR}/telegram/telegram_api_8.cpp
   ${TD_AUTO_INCLUDE_DIR}/telegram/telegram_api_9.cpp
+  ${TD_AUTO_INCLUDE_DIR}/telegram/telegram_api_legacy.cpp
   ${TD_AUTO_INCLUDE_DIR}/telegram/telegram_api.h
   ${TD_AUTO_INCLUDE_DIR}/telegram/telegram_api.hpp
   ${TD_AUTO_INCLUDE_DIR}/telegram/secret_api.cpp
@@ -193,11 +194,16 @@ if (NOT CMAKE_CROSSCOMPILING)
     DEPENDS generate_mtproto tl_generate_tlo ${TLO_FILES}
   )
 
+  find_program(TD_COMPAT_PYTHON NAMES python3 python)
+  if (NOT TD_COMPAT_PYTHON)
+    message(FATAL_ERROR "Python 3 is required to generate telegram_api legacy readers")
+  endif()
   add_executable(generate_common ${TL_GENERATE_COMMON_SOURCE})
   target_link_libraries(generate_common PRIVATE tdtl tl_writer_cpp)
   add_custom_target(tl_generate_common
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/auto
     COMMAND ${GENERATE_COMMON_CMD}
+    COMMAND ${TD_COMPAT_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/compat/generate.py
     COMMENT "Generate common TL source files"
     DEPENDS generate_common tl_generate_tlo ${TLO_FILES} ${CMAKE_CURRENT_SOURCE_DIR}/scheme/td_api.tl ${CMAKE_CURRENT_SOURCE_DIR}/DoxygenTlDocumentationGenerator.php
   )
