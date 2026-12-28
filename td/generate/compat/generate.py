@@ -196,7 +196,7 @@ def generate(out):
     note = "// Generated from td/generate/compat and scheme/telegram_api.tl. Do not edit."
     header = [note]
     code = [note, '#include "td/generate/compat/reader.h"', '#include "td/tl/tl_object_parse.h"',
-            "", "namespace td {", "namespace telegram_api {", "namespace legacy {"]
+            "#include <map>", "", "namespace td {", "namespace telegram_api {", "namespace legacy {"]
     for expected, choices in sorted(cases.items()):
         signature = f"template <> object_ptr<{expected}> fetch<{expected}>(TlBufferParser &p, int32 id)"
         header.append(signature + ";")
