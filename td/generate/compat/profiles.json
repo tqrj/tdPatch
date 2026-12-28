@@ -1,0 +1,15 @@
+{
+  "f93cd45c": {"target": "botVerification", "convert": "bot_verification.inc"},
+  "b0cd6617": {"target": "botVerifierSettings", "convert": "bot_verifier_settings.inc"},
+  "c27ac8c7": "botCommand",
+  "f47741f7": "peerSettings",
+  "56e34970": "reactionsNotifySettings",
+  "cd64636c": "connectedBot",
+  "a02bc13e": "userFull",
+  "06cbe645": "userFull",
+  "5b550ec6": "userFull",
+  "b90c2afd": "userFull",
+  "e4e0b29d": "channelFull",
+  "a04e8d3a": "channelFull",
+  "cbb7a507": "communityFull"
+}
