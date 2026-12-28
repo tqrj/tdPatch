@@ -18,6 +18,8 @@ namespace td {
 KeyboardButton::KeyboardButton(telegram_api::object_ptr<telegram_api::keyboardButton> &&keyboard_button) {
   CHECK(keyboard_button != nullptr);
 
+  // A reply keyboard has no disabled button type. Leave unusable requests empty so
+  // get_reply_markup drops just that button instead of treating its label as a text reply.
   switch (keyboard_button->type_->get_id()) {
     case telegram_api::buttonTypeDefault::ID:
       type_ = Type::Text;
@@ -46,7 +48,7 @@ KeyboardButton::KeyboardButton(telegram_api::object_ptr<telegram_api::keyboardBu
       auto r_url = LinkManager::check_link(type->url_);
       if (r_url.is_error()) {
         LOG(ERROR) << "Keyboard Web App " << r_url.error().message();
-        break;
+        return;
       }
 
       type_ = Type::WebView;
@@ -62,6 +64,7 @@ KeyboardButton::KeyboardButton(telegram_api::object_ptr<telegram_api::keyboardBu
     }
     default:
       LOG(ERROR) << "Unsupported keyboard button: " << to_string(keyboard_button->type_);
+      return;
   }
   style_ = KeyboardButtonStyle(std::move(keyboard_button->style_));
   text_ = std::move(keyboard_button->text_);
